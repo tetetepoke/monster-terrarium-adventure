@@ -171,3 +171,9 @@ body.adventure #census{left:max(14px,env(safe-area-inset-left));right:auto;top:c
 
 .chronicle{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:12.5px}.chronicle li{display:grid;grid-template-columns:62px 1fr;gap:8px;padding:5px 8px;border-radius:8px;background:#1f3429}.chronicle li b{color:#a8baaa;font-weight:500}.chronicle li.deed{background:#3a3220;color:#f6e7c0}
 .cook-panel small{color:#e8d7aa}
+
+/* 計測表示（?perf） */
+.perf { position: fixed; left: max(8px, env(safe-area-inset-left)); top: 50%; z-index: 60; margin: 0; padding: 6px 8px; border-radius: 8px; background: rgba(0,0,0,.62); color: #cfe; font: 11px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
+
+/* ゲームパッド・キーボードで選んでいるボタン */
+.pad-focus { outline: 3px solid #ffe08a !important; outline-offset: 2px; box-shadow: 0 0 0 6px rgba(255, 224, 138, .25) !important; }

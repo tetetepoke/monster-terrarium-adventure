@@ -323,6 +323,28 @@ try {
     assert.ok(readFileSync('scripts/offline.mjs', 'utf8').includes("'mtAdventure.shell.'"));
   });
 
+  await test('マス目に分けた描画：位置ごとに振り分け、増えても入りきる', async () => {
+    const THREE = await server.ssrLoadModule('three');
+    const { Chunked } = await server.ssrLoadModule('/src/adventure/chunked.ts');
+    const scene = new THREE.Scene();
+    const c = new Chunked(scene, new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 100, 4, { color: true, castShadow: true });
+    const m = new THREE.Matrix4();
+    const fill = (n) => { c.begin(); for (let i = 0; i < n; i++) c.push(m.makeTranslation(-90 + (i % 10) * 20, 0, -90 + Math.floor(i / 10) % 10 * 20), new THREE.Color(1, 0, 0)); c.end(); };
+    fill(100);
+    assert.equal(c.total, 100);
+    assert.equal(c.chunks, 16);
+    const meshes = scene.children.filter((o) => o.isInstancedMesh);
+    assert.equal(meshes.reduce((s, o) => s + o.count, 0), 100);
+    for (const o of meshes) { assert.ok(o.boundingSphere.radius < 60, 'マスの範囲だけを囲む'); assert.ok(o.castShadow); }
+    fill(1000); // 同じ場所に重ねて10倍：入れ物が足りなければ作り直す
+    assert.equal(scene.children.filter((o) => o.isInstancedMesh).reduce((s, o) => s + o.count, 0), 1000);
+    fill(0);
+    assert.equal(c.chunks, 0);
+    c.cullFar(new THREE.Vector3(), 10);
+    c.dispose();
+    assert.equal(scene.children.length, 0);
+  });
+
   await test('取り込んだ既存コード（src/mt・src/e118）は元のまま', async () => {
     const { createHash } = await import('node:crypto');
     const hashes = JSON.parse(readFileSync('docs/vendor-hashes.json', 'utf8'));

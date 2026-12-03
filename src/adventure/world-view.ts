@@ -10,6 +10,10 @@ import type { Collider, ColliderWorld } from '../e118/world/colliders';
 import type { AdventureGround } from './ground';
 import { HORIZONTAL as S } from './scale';
 import { RIVER_WIDTH } from './ground';
+import { Chunked } from './chunked';
+
+/** 木や草を分けるマス目の数（一辺）。 */
+const CHUNKS = 4;
 
 export type Quality = 'low' | 'mid' | 'high';
 export const QUALITY = {
@@ -101,9 +105,38 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   geo.setAttribute('color', new THREE.Float32BufferAttribute(rgb, 3));
   geo.computeVertexNormals();
   const groundMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
-  const terrainMesh = new THREE.Mesh(geo, groundMat);
-  terrainMesh.receiveShadow = true;
-  scene.add(terrainMesh);
+  // 地形はマス目に分けて置く：カメラの後ろのマスは描かれない（法線は分ける前に島全体で計算したので継ぎ目は出ない）。
+  {
+    const T = 4, verts = seg + 1;
+    const P = geo.attributes.position.array as Float32Array, Nn = geo.attributes.normal.array as Float32Array, Cc = geo.attributes.color.array as Float32Array;
+    for (let ty = 0; ty < T; ty++) for (let tx = 0; tx < T; tx++) {
+      const x0 = Math.round(tx * seg / T), x1 = Math.round((tx + 1) * seg / T), y0 = Math.round(ty * seg / T), y1 = Math.round((ty + 1) * seg / T);
+      const w = x1 - x0 + 1, h = y1 - y0 + 1;
+      const tp = new Float32Array(w * h * 3), tn = new Float32Array(w * h * 3), tc = new Float32Array(w * h * 3);
+      let top = -Infinity;
+      for (let iy = 0; iy < h; iy++) for (let ix = 0; ix < w; ix++) {
+        const src = ((y0 + iy) * verts + x0 + ix) * 3, dst = (iy * w + ix) * 3;
+        for (let k = 0; k < 3; k++) { tp[dst + k] = P[src + k]; tn[dst + k] = Nn[src + k]; tc[dst + k] = Cc[src + k]; }
+        top = Math.max(top, P[src + 1]);
+      }
+      if (top < -4) continue; // 深い海の底だけのマスは見えないので置かない
+      const index: number[] = [];
+      for (let iy = 0; iy < h - 1; iy++) for (let ix = 0; ix < w - 1; ix++) {
+        const a = iy * w + ix, b = a + w, c = b + 1, d = a + 1;
+        index.push(a, b, d, b, c, d);
+      }
+      const tile = keep(new THREE.BufferGeometry());
+      tile.setAttribute('position', new THREE.BufferAttribute(tp, 3));
+      tile.setAttribute('normal', new THREE.BufferAttribute(tn, 3));
+      tile.setAttribute('color', new THREE.BufferAttribute(tc, 3));
+      tile.setIndex(index);
+      tile.computeBoundingSphere();
+      const mesh = new THREE.Mesh(tile, groundMat);
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    }
+    geo.dispose();
+  }
 
   // ── 海と湖（同じ水面） ──
   const waterMat = keep(new THREE.MeshStandardMaterial({ color: 0x1f6f64, roughness: .18, metalness: .05, transparent: true, opacity: .8 }));
@@ -277,10 +310,12 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   const tuftMat = keep(new THREE.MeshStandardMaterial({ roughness: .9 }));
   swaying(tuftMat, time, .16);
   const tuftGeo = keep(new THREE.ConeGeometry(.09, 1, 4)); tuftGeo.translate(0, .5, 0);
-  const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+  const tufts = new Chunked(scene, tuftGeo, tuftMat, span, CHUNKS, { color: true });
   const bloomMat = keep(new THREE.MeshStandardMaterial({ roughness: .7 }));
   swaying(bloomMat, time, .05);
-  const blooms = new THREE.InstancedMesh(keep(new THREE.IcosahedronGeometry(.11, 0)), bloomMat, Math.ceil(tuftCount / 6));
+  const blooms = new Chunked(scene, keep(new THREE.IcosahedronGeometry(.11, 0)), bloomMat, span, CHUNKS, { color: true });
+  const bloomCap = Math.ceil(tuftCount / 6);
+  tufts.begin(); blooms.begin();
   const leafC = new THREE.Color(leaves);
   let n = 0, b = 0;
   const lim = ground.shoreRadius;
@@ -295,42 +330,48 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
       const ox = (rng() - .5) * .5, oz = (rng() - .5) * .5;
       const h = reed ? .9 + rng() * .9 : .28 + rng() * .45;
       dummy.position.set(x + ox, y - .04, z + oz); dummy.scale.set(1, h, 1); dummy.rotation.set((rng() - .5) * .4, rng() * 6, (rng() - .5) * .4); dummy.updateMatrix();
-      tufts.setMatrixAt(n, dummy.matrix);
-      tufts.setColorAt(n, leafC.clone().lerp(grassC, .25 + tint * .55));
+      tufts.push(dummy.matrix, leafC.clone().lerp(grassC, .25 + tint * .55));
       n++;
     }
-    if (!reed && tint > .78 && b < blooms.count) {
+    if (!reed && tint > .78 && b < bloomCap) {
       dummy.position.set(x, y + .42, z); dummy.scale.setScalar(1); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
-      blooms.setMatrixAt(b, dummy.matrix);
-      blooms.setColorAt(b, new THREE.Color(tint > .93 ? 0xddbb63 : tint > .86 ? 0xe2d9ac : 0xd5937e));
+      blooms.push(dummy.matrix, new THREE.Color(tint > .93 ? 0xddbb63 : tint > .86 ? 0xe2d9ac : 0xd5937e));
       b++;
     }
   }
-  tufts.count = n; blooms.count = b;
-  scene.add(tufts, blooms);
+  tufts.end(); blooms.end();
+  disposables.push(tufts, blooms);
 
   // ── 木（生態系の木。育つ・枯れる・倒れる・焼ける） ──
   const treeCap = (Math.round(land.features.filter((f) => f.type === 'tree').length * 1.6) + 40) * GROVE;
   const pine = (tint: number) => settings.biome === 1 || settings.biome === 3 || tint < .53;
-  const trunkMesh = new THREE.InstancedMesh(keep(new THREE.CylinderGeometry(.63, 1, 1, 7)), keep(new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true })), treeCap);
+  const shade3 = { castShadow: true, receiveShadow: true, color: true };
+  const trunkMesh = keep(new Chunked(scene, keep(new THREE.CylinderGeometry(.63, 1, 1, 7)), keep(new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true })), span, CHUNKS, shade3));
   const crownMat = keep(new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }));
   swaying(crownMat, time, .025);
-  const crownMesh = new THREE.InstancedMesh(settings.biome === 3 ? keep(new THREE.ConeGeometry(1, 1, 8)) : keep(new THREE.IcosahedronGeometry(1, 1)), crownMat, treeCap * 3);
-  const pineMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1, 1, 8)), crownMat, treeCap * 3);
-  for (const m of [trunkMesh, crownMesh, pineMesh]) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
+  const crownMesh = keep(new Chunked(scene, settings.biome === 3 ? keep(new THREE.ConeGeometry(1, 1, 8)) : keep(new THREE.IcosahedronGeometry(1, 1)), crownMat, span, CHUNKS, shade3));
+  const pineMesh = keep(new Chunked(scene, keep(new THREE.ConeGeometry(1, 1, 8)), crownMat, span, CHUNKS, shade3));
   const treeColliders = new Map<number, Collider>();
   const snag = new THREE.Color(0x7a6d5c), charred = new THREE.Color(0x2a2522), bark = new THREE.Color(0x6a543a);
   const ochre = new THREE.Color(0xdaa153), scarlet = new THREE.Color(0xb34e30), frost = new THREE.Color(0xe6f4fa);
   let treeStamp = '';
   const treeTargets: Target[] = [];
+  let targetCache: Target[] | undefined;
   function drawTrees(state: State, env: Environment | undefined) {
     const list = state.trees ?? [];
-    const stamp = list.length + ':' + list.reduce((s, t) => s + t.growth + (t.dead ?? 0), 0).toFixed(1) + ':' + (env?.autumn ?? 0).toFixed(2) + (env?.snowCover ?? 0).toFixed(2);
+    // 描き直すのは見た目が変わったときだけ：育ち具合は大まかに丸め、倒れている途中の木があるときは毎回描く。
+    let growth = 0, dead = 0, burnt = 0, falling = false;
+    for (const t of list) {
+      growth += t.growth;
+      if (t.dead !== undefined) { dead++; if (state.elapsed - t.dead < SNAG_TIME * 1.02 && state.elapsed - t.dead > SNAG_TIME * .75) falling = true; }
+      if (t.burnt) burnt++;
+    }
+    const stamp = `${list.length}:${Math.round(growth * 2)}:${dead}:${burnt}:${falling ? state.elapsed.toFixed(1) : ''}:${(env?.autumn ?? 0).toFixed(2)}${(env?.snowCover ?? 0).toFixed(2)}`;
     if (stamp === treeStamp) return;
     treeStamp = stamp;
-    let tn = 0, cn = 0, pn = 0;
     const seen = new Set<number>();
-    treeTargets.length = 0;
+    treeTargets.length = 0; targetCache = undefined;
+    trunkMesh.begin(); crownMesh.begin(); pineMesh.begin();
     for (const t of list.slice(0, Math.floor(treeCap / GROVE))) for (let g = 0; g < GROVE; g++) {
       // 木立：親の木のまわりに、同じ育ち具合・同じ運命の木を数本。位置は木の番号から決まる（毎回同じ）。
       const hash = Math.sin((t.id + 1) * 12.9898 + g * 78.233) * 43758.5453, u = hash - Math.floor(hash);
@@ -345,9 +386,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
       const w = .16 + h * .028;
       dummy.position.set(x + fx * h * .3, y + Math.cos(lean) * h * .3, z + fz * h * .3);
       dummy.scale.set(w, h * .68, w); dummy.rotation.set(lean, t.yaw, 0, 'YXZ'); dummy.updateMatrix();
-      trunkMesh.setMatrixAt(tn, dummy.matrix);
-      trunkMesh.setColorAt(tn, t.burnt ? charred : t.dead !== undefined ? snag : bark);
-      tn++;
+      trunkMesh.push(dummy.matrix, t.burnt ? charred : t.dead !== undefined ? snag : bark);
       // 立っている木だけが通せんぼする（倒れた木はまたげる）。
       if (fall < .5 && t.growth > .2) {
         seen.add(key);
@@ -367,34 +406,36 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
         // 地上から見上げる木なので、テラリウムより葉を高い位置に付け、幹の下を歩けるようにする。
         dummy.position.set(x + Math.sin(t.yaw) * j * .3, y + h * (evergreen ? .58 + j * .16 : .66 + j * .14), z);
         dummy.scale.set(cw, evergreen ? h * .48 : h * .26, cw); dummy.rotation.set(0, t.yaw + j + g, 0); dummy.updateMatrix();
-        if (evergreen) { pineMesh.setMatrixAt(pn, dummy.matrix); pineMesh.setColorAt(pn, color); pn++; }
-        else { crownMesh.setMatrixAt(cn, dummy.matrix); crownMesh.setColorAt(cn, color); cn++; }
+        (evergreen ? pineMesh : crownMesh).push(dummy.matrix, color);
       }
     }
     for (const [id, c] of treeColliders) if (!seen.has(id)) c.enabled = false;
     colliders.markMoved();
-    trunkMesh.count = tn; crownMesh.count = cn; pineMesh.count = pn;
-    for (const m of [trunkMesh, crownMesh, pineMesh]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+    trunkMesh.end(); crownMesh.end(); pineMesh.end();
   }
 
   // ── 食べ物の草（生き物が食べる植物） ──
   const bushMat = keep(new THREE.MeshStandardMaterial({ color: 0x5f8f45, roughness: .9, flatShading: true }));
   swaying(bushMat, time, .04);
-  const bushes = new THREE.InstancedMesh(keep(new THREE.IcosahedronGeometry(1, 0)), bushMat, 460);
-  bushes.receiveShadow = true;
-  scene.add(bushes);
+  const bushes = keep(new Chunked(scene, keep(new THREE.IcosahedronGeometry(1, 0)), bushMat, span, CHUNKS, { receiveShadow: true, color: true }));
+  const ripe = new THREE.Color(0x6f9a46).lerp(new THREE.Color(0xd4b04c), .45), unripe = new THREE.Color(0x6f9a46);
+  let foodStamp = '';
   function drawFood(state: State) {
-    let k = 0;
+    let k = 0, sum = 0;
+    for (const f of state.food) if (!f.water && f.amount >= .04) sum += Math.round(f.amount * 10);
+    const stamp = `${state.food.length}:${sum}`;
+    if (stamp === foodStamp) return;
+    foodStamp = stamp;
+    bushes.begin();
     for (const f of state.food) {
-      if (k >= bushes.instanceMatrix.count) break;
+      if (k >= 460) break;
       if (f.water || f.amount < .04) continue;
       const x = f.x * S, z = f.z * S, s = .25 + f.amount * .55;
       dummy.position.set(x, ground.heightAt(x, z) + s * .35, z); dummy.scale.set(s * 1.3, s * .8, s * 1.2); dummy.rotation.set(0, x + z, 0); dummy.updateMatrix();
-      bushes.setMatrixAt(k, dummy.matrix);
-      bushes.setColorAt(k, new THREE.Color(0x6f9a46).lerp(new THREE.Color(0xd4b04c), f.amount > .85 ? .45 : 0));
+      bushes.push(dummy.matrix, f.amount > .85 ? ripe : unripe);
       k++;
     }
-    bushes.count = k; bushes.instanceMatrix.needsUpdate = true; if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
+    bushes.end();
   }
 
   // ── 巣・住居・集落の火 ──
@@ -415,12 +456,14 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   emberMesh.count = 0; roadMesh.count = 0; roadMesh.receiveShadow = true;
   scene.add(forgeMesh, emberMesh, towerMesh, towerRoof, roadMesh);
   let civShown = -1, townsShown = '';
+  const towerColliders = new Map<number, Collider>();
   function drawCivilization(state: State, stage: number) {
     const towns = (state.settlements ?? []).filter((t) => t.abandoned === undefined);
     const key = towns.map((t) => `${t.id}`).join(',');
     if (stage === civShown && key === townsShown) return;
     civShown = stage; townsShown = key;
     let f = 0, r = 0;
+    const towersSeen = new Set<number>();
     for (const t of towns.slice(0, 8)) {
       const x = t.x * S + 4, z = t.z * S + 3, y = ground.heightAt(x, z);
       if (stage >= 7) {
@@ -431,7 +474,11 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
           const tx = t.x * S - 5, tz = t.z * S - 4, ty = ground.heightAt(tx, tz);
           dummy.position.set(tx, ty + 3.5, tz); dummy.updateMatrix(); towerMesh.setMatrixAt(f, dummy.matrix);
           dummy.position.set(tx, ty + 8.1, tz); dummy.updateMatrix(); towerRoof.setMatrixAt(f, dummy.matrix);
-          colliders.add({ id: `tower${t.id}-${stage}`, kind: 'cyl', x: tx, z: tz, r: 1.5, bottom: ty - 1, top: ty + 9, tags: ['house'] });
+          // 塔の当たり判定は集落ごとに1つ（描き直すたびに増やさない）。
+          let c = towerColliders.get(t.id);
+          if (!c) { c = colliders.add({ id: `tower${t.id}`, kind: 'cyl', x: tx, z: tz, r: 1.5, bottom: ty - 1, top: ty + 9, tags: ['house'] }); towerColliders.set(t.id, c); }
+          else { c.x = tx; c.z = tz; c.bottom = ty - 1; c.top = ty + 9; }
+          c.enabled = true; towersSeen.add(t.id);
         }
         f++;
       }
@@ -447,6 +494,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
         roadMesh.setMatrixAt(r++, dummy.matrix);
       }
     }
+    for (const [id, c] of towerColliders) if (!towersSeen.has(id)) c.enabled = false;
     forgeMesh.count = emberMesh.count = f; towerMesh.count = towerRoof.count = stage >= 8 ? f : 0; roadMesh.count = r;
     for (const m of [forgeMesh, emberMesh, towerMesh, towerRoof, roadMesh]) m.instanceMatrix.needsUpdate = true;
     colliders.markMoved();
@@ -534,13 +582,16 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   return {
     sun,
     /** 叩いて素材を取れるもの（木・岩・鉱石）。 */
-    targets() { return [...treeTargets, ...rockTargets, ...oreTargets]; },
+    targets() { return targetCache ??= [...treeTargets, ...rockTargets, ...oreTargets]; },
+    /** 計測用：木と草の数、描いているマスの数。 */
+    counts() { return { trees: trunkMesh.total, crowns: crownMesh.total + pineMesh.total, tufts: tufts.total, chunks: trunkMesh.chunks + crownMesh.chunks + pineMesh.chunks + tufts.chunks }; },
     drawRemains,
     /** 洞窟の入口。 */
     entrances() { return entrances; },
     update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3, civStage = 0, fires: { x: number; z: number }[] = []) {
       time.value = nowSec;
       drawFires(fires, nowSec, focus);
+      tufts.cullFar(focus, Q.range * .7); blooms.cullFar(focus, Q.range * .6); bushes.cullFar(focus, Q.range * 1.6);
       updateSky(light, env, focus);
       if (nowSec - lastSlow > 1.5) {
         lastSlow = nowSec;
@@ -552,7 +603,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
       }
     },
     /** 生態系が作り直されたとき（世界の読み込み直後）に、すぐ描き直す。 */
-    refresh() { lastSlow = -Infinity; treeStamp = ''; },
+    refresh() { lastSlow = -Infinity; treeStamp = ''; foodStamp = ''; },
     dispose() { for (const d of disposables) d.dispose(); },
   };
 }

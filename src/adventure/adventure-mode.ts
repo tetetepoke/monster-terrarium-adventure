@@ -47,6 +47,18 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
   let ratio = 1;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  // 影は毎フレーム描き直さず、画質「中」以下では2フレームに1回にする（主人公の影が1フレーム遅れる程度）。
+  renderer.shadowMap.autoUpdate = false;
+  let frameNo = 0, drawnAt = 0;
+  /** 描く。メニューを開いている間は 1秒に10回まで（電池と発熱を抑える）。 */
+  const draw = (target: THREE.Scene, paused: boolean) => {
+    const t = performance.now();
+    if (paused && t - drawnAt < 100) return;
+    drawnAt = t;
+    frameNo++;
+    if (quality === 'high' || frameNo % 2 === 0 || paused) renderer.shadowMap.needsUpdate = true;
+    renderer.render(target, camera);
+  };
   host.append(renderer.domElement);
   const camera = new THREE.PerspectiveCamera(55, 1, .1, 2400);
   let scene = new THREE.Scene();
@@ -136,7 +148,35 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     player.teleport(p.x, p.z);
   }
 
-  let slow = 0, frames = 0, mapAt = 0;
+  let slow = 0, frames = 0, spent = 0, mapAt = 0, smooth = 0, struggling = 0;
+  const fixedQuality = location.search.includes('fixedq');
+  /**
+   * 端末に合わせた調整（約2秒ごと）。
+   * 重い → 解像度を少しずつ下げる。下げきっても重い状態が続く → 画質を1段下げて知らせる（保存される）。
+   * 軽い状態が続く → 解像度を元の上限まで少しずつ戻す。
+   */
+  function adapt(dt: number, paused: boolean) {
+    if (paused) return;
+    frames++; spent += dt; if (dt > 1 / 24) slow++;
+    // 2秒ごと（かつ10フレーム以上）に判断する。とても重い端末でも早めに軽くなるように、フレーム数でなく時間で区切る。
+    if (spent < 2 || frames < 10) return;
+    const share = slow / frames;
+    const top = Math.min(devicePixelRatio, QUALITY[quality].ratio), floor = Math.min(top, .75);
+    if (share > .45) {
+      smooth = 0;
+      if (ratio > floor + .01) { ratio = Math.max(floor, ratio * .85); renderer.setPixelRatio(ratio); resize(); }
+      else if (++struggling >= 3 && quality !== 'low' && !cave && !fixedQuality) {
+        struggling = 0;
+        const next: Quality = quality === 'high' ? 'mid' : 'low';
+        setQuality(next);
+        api.onAutoQuality?.(next);
+      }
+    } else {
+      struggling = 0;
+      if (share < .04 && ++smooth >= 3 && ratio < top - .01) { ratio = Math.min(top, ratio / .85); renderer.setPixelRatio(ratio); resize(); smooth = 0; }
+    }
+    frames = slow = spent = 0;
+  }
   let remainsShown = '';
   const head = new THREE.Vector3(), aim = new THREE.Vector3();
 
@@ -283,7 +323,7 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     ui.map.hidden = false;
     say('洞窟から出た');
   }
-  function caveFrame(dt: number, state: State) {
+  function caveFrame(dt: number, state: State, paused: boolean) {
     if (!cave || !caveP || !caveCam || !caveFight) return;
     caveCam.addLook(input.lookX, input.lookY);
     const { forward, right } = caveCam.basis();
@@ -303,14 +343,14 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     if (!cave) return;
     visual.update(dt);
     caveCam.update(dt, caveP.pos, caveP.moving, caveP.facing);
-    renderer.render(cave.scene, camera);
+    draw(cave.scene, paused);
     hudFrame(dt, state, caveP);
   }
 
   function frame(dt: number, state: State, env: Environment | undefined, light: number, nowSec: number, remains: Remains[], paused = false) {
     if (!player || !cam || !world || !layer || !ground || !climber || !fight) return;
     if (paused) { input.moveX = input.moveY = input.lookX = input.lookY = 0; input.jump = input.breakForm = input.actionR = input.action = false; }
-    if (cave) { caveFrame(dt, state); return; }
+    if (cave) { caveFrame(dt, state, paused); return; }
     const armorKey = kit.armor?.id ?? '';
     if (armorKey !== armorShown) { armorShown = armorKey; visual.setArmor(kit.armor ? ARMORS[kit.armor.id.split('-')[0]]?.color ?? 0x9a6b45 : null); }
     cam.addLook(input.lookX, input.lookY);
@@ -366,15 +406,11 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     cam.update(dt, player.pos, player.moving, player.facing);
     layer.update(state, player.pos, nowSec, dt, (id) => wild.bosses.has(id) ? 'boss' : wild.tamed(id) ? 'tamed' : (wild.hostile.get(id) ?? 0) > performance.now() ? 'hostile' : undefined, wild.riding ?? undefined);
     world.update(state, env, nowSec, light, player.pos, api.civStage, api.campfires);
-    renderer.render(scene, camera);
+    draw(scene, paused);
     hudFrame(dt, state, player);
     if (nowSec - mapAt > .2) { mapAt = nowSec; map.update(state, player.pos.x, player.pos.z, player.facing, cam.yaw, api.questMarks); }
     // 端末が重いときは解像度を下げる（テラリウムの描画と同じ考え方）。
-    frames++; if (dt > 1 / 24) slow++;
-    if (frames >= 90) {
-      if (slow > 40 && ratio > .75) { ratio *= .85; renderer.setPixelRatio(ratio); resize(); }
-      frames = slow = 0;
-    }
+    adapt(dt, paused);
   }
 
   function save(): PlayerSave | undefined {
@@ -394,6 +430,8 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
   const api = {
     onTalk: undefined as undefined | ((state: State, c: import('../mt/ecosystem').Creature) => void),
     onCook: undefined as undefined | (() => void),
+    /** 重すぎて画質を自動で下げたとき。 */
+    onAutoQuality: undefined as undefined | ((q: Quality) => void),
     onCaveCleared: undefined as undefined | ((key: string) => void),
     isCleared: undefined as undefined | ((key: string) => boolean),
     /** 置いたたき火（地上の座標、m）。 */
@@ -412,6 +450,11 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     get inCave() { return !!cave; },
     get caveBossAlive() { return cave?.bossAlive ?? false; },
     build, landAt, frame, resize, setQuality, save, setLook,
+    /** 計測用：直前の描画の重さ（?perf の表示とテストで使う）。 */
+    stats() {
+      const i = renderer.info;
+      return { calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, programs: i.programs?.length ?? 0, ratio, quality, shadows: renderer.shadowMap.enabled };
+    },
     civStage: 0,
     get quality() { return quality; },
     get canvas() { return renderer.domElement; },
@@ -429,6 +472,20 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     },
     /** テスト用：主人公を置く・崖を探す。 */
     test: {
+      /** 計測用：場面の中の重いもの（三角形数×個数・影を落とすか）。 */
+      breakdown() {
+        const rows: { name: string; tris: number; count: number; shadow: boolean; culled: boolean }[] = [];
+        (cave ? cave.scene : scene).traverseVisible((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || !m.geometry) return;
+          const g = m.geometry, n = (g.index ? g.index.count : g.attributes.position?.count ?? 0) / 3;
+          const count = (m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : 1;
+          rows.push({ name: m.name || m.parent?.name || g.type, tris: Math.round(n * count), count, shadow: m.castShadow, culled: m.frustumCulled });
+        });
+        return rows.sort((a, b) => b.tris - a.tris).slice(0, 25);
+      },
+      /** 洞窟から出る（テスト用）。 */
+      leaveCave() { if (cave) exitCave(); return !cave; },
       teleport(x: number, z: number) { if (climber) climber.active = false; player?.teleport(x, z); },
       /** 洞窟の入口の前に立つ（テスト用）。 */
       goEntrance() {

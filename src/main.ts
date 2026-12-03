@@ -8,7 +8,8 @@ import { ecosystem } from './mt/ecosystem';
 import { makeScene } from './mt/scene';
 import { speciesGuide } from './mt/species-guide';
 import { CATCHUP_DT, catchUpPlan, duration } from './mt/catchup';
-import { input, pollInput, endFrame, getLastDevice } from './e118/core/input';
+import { input, pollInput, endFrame, getLastDevice, onGamepad, getPadStyle, padLabel } from './e118/core/input';
+import { padNav } from './adventure/pad-nav';
 import { adventureMode } from './adventure/adventure-mode';
 import { applyPresence } from './adventure/presence';
 import { ADVENTURE_TIME } from './adventure/scale';
@@ -96,6 +97,21 @@ function becomeHuman() {
 }
 const pouchButton = $<HTMLButtonElement>('pouch-button');
 pouchButton.addEventListener('click', () => togglePouch());
+// ゲームパッド・キーボードで画面を操作する（ポーチ・会話・料理・図鑑）。
+const guideDialog = $<HTMLDialogElement>('species-guide');
+const nav = padNav([
+  { isOpen: () => guideDialog.open, root: () => guideDialog, close: () => guideDialog.close() },
+  { isOpen: () => chat.open || cook.open, root: () => $('talk'), close: () => { chat.hide(); cook.hide(); } },
+  { isOpen: () => bag.open, root: () => $('pouch'), close: () => bag.hide() },
+]);
+let padConnected = false;
+onGamepad((id, connected) => {
+  padConnected = connected;
+  const name = getPadStyle() === 'nintendo' ? 'Nintendo 系' : getPadStyle() === 'playstation' ? 'PlayStation 系' : 'Xbox 系';
+  notice(connected ? `コントローラーをつなぎました（${name}の配置）` : 'コントローラーが外れました', 3600);
+  if (connected) showHint();
+  void id;
+});
 function togglePouch() { if (!sim || mode !== 'adventure') return; if (bag.open) bag.hide(); else bag.show(civ.era(sim.state)); }
 const qualityButton = $<HTMLButtonElement>('quality-button');
 const qualityNames = { low: '低', mid: '中', high: '高' } as const;
@@ -159,11 +175,17 @@ function showMode(next: Mode) {
   adventure.resize();
   showHint();
 }
+/** ゲームパッドの案内（つないだコントローラーに印刷された文字で出す）。 */
+function padHint() {
+  const L = (a: Parameters<typeof padLabel>[0]) => padLabel(a);
+  return `左スティック 移動（倒しきると走る）· ${L('Jump')} ジャンプ · ${L('Break')}/${L('ActionR')} 攻撃 · ${L('Interact')} 調べる · ${L('ToolPrev')}/${L('ToolNext')} 道具 · ${L('Menu')} ポーチ · R3 地図 · ${L('Map')} 上空へ。画面では十字キーで選んで ${L('Interact')}、${L('Jump')} で閉じる`;
+}
 function showHint() {
   const touch = getLastDevice() === 'touch' || matchMedia('(pointer: coarse)').matches;
   hint.textContent = mode === 'adventure'
-    ? touch ? '左側をなぞって移動（端まで倒すと走る）· 右側をなぞって視点 · 崖に向かって進むと登る · 地図はタップで拡大'
-      : 'WASD 移動 · Shift 走る · ドラッグで視点 · Space ジャンプ · 崖に向かって進むと登る · Tab で上空へ（ゲームパッド：−ボタン）'
+    ? getLastDevice() === 'gamepad' || padConnected && getLastDevice() !== 'touch' ? padHint()
+      : touch ? '左側をなぞって移動（端まで倒すと走る）· 右側をなぞって視点 · 崖に向かって進むと登る · 地図はタップで拡大'
+      : 'WASD 移動 · Shift 走る · ドラッグで視点 · Space ジャンプ · F 攻撃 · E 調べる · I ポーチ（矢印キーと Enter で選ぶ）· Tab で上空へ'
     : 'ドラッグで回転 · 2本指で移動 · ピンチで拡大 · ダブルタップで動物を追う · 「地上へ降りる」で世界に降り立つ';
   hint.hidden = false;
   clearTimeout(hintTimer); hintTimer = window.setTimeout(() => (hint.hidden = true), 9000);
@@ -208,6 +230,11 @@ qualityButton.addEventListener('click', () => {
   notice(next === 'low' ? '画質：低（動きの軽さを優先）' : next === 'mid' ? '画質：中' : '画質：高（影・草花・遠くの生き物が増えます）');
   void persist();
 });
+adventure.onAutoQuality = (q) => {
+  qualityButton.textContent = `画質 ${qualityNames[q]}`;
+  notice(`動きが重いため、画質を「${qualityNames[q]}」に下げました（「画質」ボタンで戻せます）`, 5000);
+  void persist();
+};
 guideButton.addEventListener('click', () => { if (world && sim) openGuide(sim.state, world.settings); });
 
 const times = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -266,6 +293,26 @@ async function start() {
 }
 
 let last = 0, accumulator = 0, hudAt = 0, remainsAt = 0;
+// 計測（?perf で画面に出す。テストでは __mta.perf から読む）。
+const perf = { fps: 0, frameMs: 0, simMs: 0, drawMs: 0, worst: 0, frames: 0, since: 0, sim: 0, draw: 0, heap: 0 };
+const perfBox = location.search.includes('perf') ? Object.assign(document.createElement('pre'), { className: 'perf' }) : undefined;
+if (perfBox) document.body.append(perfBox);
+function measure(now: number, dt: number, simMs: number, drawMs: number) {
+  perf.frames++; perf.sim += simMs; perf.draw += drawMs; perf.worst = Math.max(perf.worst, dt * 1000);
+  if (!perf.since) perf.since = now;
+  if (now - perf.since < 1000) return;
+  const span = now - perf.since;
+  perf.fps = Math.round(perf.frames * 1000 / span); perf.frameMs = +(span / perf.frames).toFixed(1);
+  perf.simMs = +(perf.sim / perf.frames).toFixed(2); perf.drawMs = +(perf.draw / perf.frames).toFixed(2);
+  perf.heap = Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1048576);
+  if (perfBox) {
+    const g = mode === 'adventure' ? adventure.stats() : undefined;
+    perfBox.textContent = `${perf.fps} fps  ${perf.frameMs}ms（最大 ${Math.round(perf.worst)}）\n生態系 ${perf.simMs}ms  描画 ${perf.drawMs}ms\n`
+      + (g ? `描画回数 ${g.calls}  三角形 ${(g.triangles / 1000).toFixed(0)}k\n形 ${g.geometries}  画像 ${g.textures}  画質 ${g.quality}×${g.ratio.toFixed(2)}\n` : '')
+      + `生き物 ${sim?.state.creatures.length ?? 0}` + (perf.heap ? `  メモリ ${perf.heap}MB` : '');
+  }
+  perf.frames = 0; perf.sim = perf.draw = perf.worst = 0; perf.since = now;
+}
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(.25, (now - (last || now)) / 1000); last = now;
@@ -274,7 +321,10 @@ function frame(now: number) {
   if (now - hudAt > 700) { hudAt = now; updateHud(); }
   if (!sim || !world) { terrarium.draw(now, .94); endFrame(); return; }
   if (input.codex && !adventure.inCave) { bag.hide(); chat.hide(); cook.hide(); switchMode(); }
-  if (input.menu) togglePouch();
+  if (input.menu) { if (chat.open || cook.open) { chat.hide(); cook.hide(); } else if (guideDialog.open) guideDialog.close(); else togglePouch(); input.menu = false; }
+  const navigating = nav.update(input, dt);
+  if (!navigating && mode === 'adventure' && input.stickR) $('minimap').click();
+  const simStart = performance.now();
   if (catching) {
     // 閉じていた間の時間を早送りする（テラリウムと同じ、1フレームあたり約25ミリ秒ぶん）。
     const until = performance.now() + 25;
@@ -298,6 +348,7 @@ function frame(now: number) {
     while (accumulator >= STEP && budget-- > 0) { sim.step(STEP, daylight); accumulator -= STEP; }
     if (budget <= 0) accumulator = 0;
   }
+  const simMs = performance.now() - simStart;
   regrow();
   if (now - remainsAt > 1000) {
     remainsAt = now; remains.update(sim.state); civ.update(sim.state); chronicle.update(sim.state, world.settings);
@@ -311,8 +362,10 @@ function frame(now: number) {
     adventure.civStage = civ.stage(sim.state);
     humanButton.hidden = mode !== 'terrarium' || !!civ.s.origin || adventure.civStage < 2;
   }
+  const drawStart = performance.now();
   if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open || chat.open || cook.open);
   else terrarium.draw(now, daylight);
+  measure(now, dt, simMs, performance.now() - drawStart);
   endFrame();
 }
 requestAnimationFrame(frame);
@@ -337,7 +390,7 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.t
 // テスト用の窓口（?test のときだけ）。
 if (location.search.includes('test')) {
   (window as unknown as { __mta: unknown }).__mta = {
-    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, civ, chat, becomeHuman, quests, chronicle, cook, get state() { return sim?.state; },
+    get mode() { return mode; }, perf, switchMode, adventure, kit, remains, bag, wild, civ, chat, becomeHuman, quests, chronicle, cook, get state() { return sim?.state; },
     async save() { await persist(); },
   };
 }

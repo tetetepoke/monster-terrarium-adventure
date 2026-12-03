@@ -4,7 +4,7 @@
 import json, os, sys, time
 from playwright.sync_api import sync_playwright
 
-URL = os.environ.get('URL', 'http://localhost:4173/?test')
+URL = os.environ.get('URL', 'http://localhost:4173/?test&fixedq')
 os.makedirs('shots', exist_ok=True)
 errors = []
 

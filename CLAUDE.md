@@ -27,8 +27,10 @@ MONSTER TERRARIUM の世界（地形・生態系・進化）と、ELEMENT 118 �
 - 人類と文明（8段階のゲーム用モデル・金属・文明）は `civilization.ts`、住人との会話と交換は `talk.ts`。1〜6段階は生態系から読み取り、7・8はこの作品の状態（届けた鉱石・交易）で進む。
 - 依頼は `quests.ts`（いまの生態系と集落から作る）、洞窟は `cave.ts`（入ると洞窟だけの小さな世界に切り替わる）、料理は `cook.ts`、年代記は `chronicle.ts`。
 - 崖登りは `src/adventure/climbing.ts`、スタミナは `stamina.ts`、地図は `minimap.ts`。ELEMENT 118 の移動制御は変えず、登っている間だけ外から位置と見た目を動かす。
+- 島のマス目ごとのインスタンス描画は `src/adventure/chunked.ts`、画面のゲームパッド操作は `pad-nav.ts`。端末に合わせた解像度・画質の自動調整は `adventure-mode.ts` の `adapt()`。
 
 ## 確認
 - 変更後は `npm run test` と `npm run build`。
+- 重さ：`?perf` で計測表示。`python3 scripts/perf-check.py`（`SOAK=秒` で長時間）。ゲームパッド：`python3 scripts/pad-check.py`。詳しくは `docs/PERFORMANCE.md`。
 - 画面の確認：`npx vite preview --port 4173` を起動して `python3 scripts/browser-check.py`（スクリーンショットは `shots/`）。
 - iPhone 実機・長時間の確認は、実際に行った場合だけ記録する。

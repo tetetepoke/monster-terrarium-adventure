@@ -15,6 +15,7 @@ const materials: Mat[] = [
   { id: 'mta_hide', nameJa: '皮', hardness: 1, toughness: 7, flammability: 3, weak: { cut: 1 }, note: '毛のある生き物から。部品を固く結べる。' },
   { id: 'mta_feather', nameJa: '羽', hardness: 1, toughness: 2, flammability: 6, weak: { cut: 1 }, note: '翼のある生き物から。矢に付けるとまっすぐ飛ぶ。' },
   { id: 'mta_plant', nameJa: '植物の繊維', hardness: 1, toughness: 3, flammability: 6, weak: { cut: 1 }, note: '茂みのつる。部品を結べる（皮ほど丈夫ではない）。' },
+  { id: 'mta_food', nameJa: '食べ物', hardness: 1, toughness: 1, flammability: 3, weak: { cut: 1 }, note: '' },
   { id: 'mta_copper_ore', nameJa: '銅の鉱石', hardness: 4, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '緑がかった鉱石。金属にするには火と炉が要る。' },
   { id: 'mta_iron_ore', nameJa: '鉄の鉱石', hardness: 6, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '赤茶色の鉱石。金属にするには火と炉が要る。' },
 ];
@@ -31,6 +32,9 @@ export const MATERIAL_ITEMS: ItemDef[] = [
   { id: 'mta_hide', nameJa: '皮', mat: 'mta_hide', length: .6, mass: .3, edge: 0, point: 0, blunt: 0, binding: true, color: 0x9a6b45, visual: { proc: 'fiber' } },
   { id: 'mta_plant_fiber', nameJa: '植物の繊維', mat: 'mta_plant', length: .5, mass: .05, edge: 0, point: 0, blunt: 0, binding: true, color: 0x7ea25a, visual: { proc: 'fiber' } },
   { id: 'mta_feather', nameJa: '羽', mat: 'mta_feather', length: .3, mass: .02, edge: 0, point: 0, blunt: 0, color: 0xf0f0e8, visual: { proc: 'blade' } },
+  { id: 'mta_meat', nameJa: '生肉', mat: 'mta_food', length: .2, mass: .5, edge: 0, point: 0, blunt: 0, color: 0xc0504a, visual: { proc: 'heavy' } },
+  { id: 'mta_berry', nameJa: '木の実', mat: 'mta_food', length: .05, mass: .05, edge: 0, point: 0, blunt: 0, color: 0xd8402a, visual: { proc: 'heavy' } },
+  { id: 'mta_cooked_meat', nameJa: '焼き肉', mat: 'mta_food', length: .2, mass: .4, edge: 0, point: 0, blunt: 0, color: 0x8a4a24, visual: { proc: 'heavy' } },
   { id: 'mta_copper_ore', nameJa: '銅の鉱石', mat: 'mta_copper_ore', length: .28, mass: 2.4, edge: 0, point: 0, blunt: 1, color: 0x5f9a7e, visual: { proc: 'heavy' } },
   { id: 'mta_iron_ore', nameJa: '鉄の鉱石', mat: 'mta_iron_ore', length: .28, mass: 3, edge: 0, point: 0, blunt: 1, color: 0x8a4a34, visual: { proc: 'heavy' } },
 ];
@@ -50,7 +54,14 @@ export function registerItems() {
   for (const item of MATERIAL_ITEMS) ITEMS[item.id] = item;
 }
 export const itemName = (id: string) => ITEMS[id]?.nameJa ?? id;
-export const itemNote = (id: string) => MATERIALS[ITEMS[id]?.mat]?.gameNote ?? '';
+export const itemNote = (id: string) => NOTES[id] ?? MATERIALS[ITEMS[id]?.mat]?.gameNote ?? '';
+const NOTES: Record<string, string> = {
+  mta_meat: '狩りや亡きがらから。肉食・雑食の生き物のえさになる。焼くと体力が回復する。',
+  mta_berry: '茂みの実り。草食・雑食の生き物のえさになる。食べると少し回復する。',
+  mta_cooked_meat: '火で焼いた肉。食べると体力がよく回復する。',
+};
+/** 食べると回復する量（体力）。 */
+export const FOOD: Record<string, number> = { mta_berry: 2, mta_cooked_meat: 8, mta_meat: 1 };
 
 // ── 文明の段階で作れるものが増える ──
 // 主人公は人類なので、石・木・骨の道具はいつでも作れる。金属の部品は、世界の人類が金属を扱えるように

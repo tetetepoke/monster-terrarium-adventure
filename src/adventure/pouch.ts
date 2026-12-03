@@ -6,13 +6,18 @@ import { partsNeeded, toolMesh, type ToolDesign } from '../e118/ch1/game/craft';
 import { mountPreview, thumbnail, unmount, equipmentThumbnail, zoomPreview } from '../e118/ch1/itemViewer';
 import { ITEM_IDS, RECIPES, eraNames, itemName, itemNote, bowMesh, shieldMesh, arrowMesh, type Era } from './items';
 import { previewTool, type Kit } from './kit';
+import { FOOD } from './items';
+import { HEART, rideable, type Wildlife } from './wildlife';
+import type { State } from '../mt/ecosystem';
+import { lifeOf } from '../mt/ecosystem';
+import { archetype } from '../mt/bestiary';
 
 const slotNames: Record<PartSlot, string> = { head: '攻撃部分', handle: '柄', binding: '結ぶもの' };
 const statNames = { cut: '切る', impact: '叩く', pierce: '突く' } as const;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-export function pouch(root: HTMLElement, kit: Kit, say: (t: string) => void) {
-  let tab: 'items' | 'craft' = 'items';
+export function pouch(root: HTMLElement, kit: Kit, wild: Wildlife, getState: () => State | undefined, say: (t: string) => void) {
+  let tab: 'items' | 'craft' | 'friends' = 'items';
   let kind: WeaponKind = 'axe';
   let design: ToolDesign = { kind, head: null, handle: null, binding: null };
   let era: Era = 'stone';
@@ -39,12 +44,12 @@ export function pouch(root: HTMLElement, kit: Kit, say: (t: string) => void) {
     const wName = kit.bowOn ? '弓' : kit.weapon?.name ?? '素手';
     root.innerHTML = `<div class="pouch-panel" role="dialog" aria-label="ポーチ">
       <header><h2>ポーチ</h2><span class="pouch-equip">装備：${esc(wName)}${kit.shieldOn && kit.shield && !kit.bowOn ? '＋盾' : ''}</span><button type="button" data-close>とじる</button></header>
-      <nav><button type="button" data-tab="items" aria-pressed="${tab === 'items'}">持ち物</button><button type="button" data-tab="craft" aria-pressed="${tab === 'craft'}">つくる</button></nav>
-      <div class="pouch-body">${tab === 'items' ? itemsView() : craftView()}</div>
+      <nav><button type="button" data-tab="items" aria-pressed="${tab === 'items'}">持ち物</button><button type="button" data-tab="craft" aria-pressed="${tab === 'craft'}">つくる</button><button type="button" data-tab="friends" aria-pressed="${tab === 'friends'}">なかま</button></nav>
+      <div class="pouch-body">${tab === 'items' ? itemsView() : tab === 'craft' ? craftView() : friendsView()}</div>
       <footer>文明の段階：${eraNames[era]}　石・木・骨・牙・角の道具はいつでも作れます。金属の道具は、この世界の人類が金属を扱えるようになると作れるようになります（まだ先）。</footer></div>`;
     root.querySelector<HTMLButtonElement>('[data-close]')!.onclick = hide;
     root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab as typeof tab; render(); }));
-    if (tab === 'items') wireItems(); else wireCraft();
+    if (tab === 'items') wireItems(); else if (tab === 'craft') wireCraft(); else wireFriends();
   }
 
   function itemsView() {
@@ -62,7 +67,19 @@ export function pouch(root: HTMLElement, kit: Kit, say: (t: string) => void) {
     root.querySelectorAll<HTMLElement>('[data-item]').forEach((b) => {
       const id = b.dataset.item!;
       void thumbnail({ kind: 'item', id }, 96).then((url) => { if (url && b.isConnected) b.querySelector('.thumb')!.innerHTML = `<img src="${url}" alt="">`; });
-      b.onclick = () => { root.querySelector('#pouchNote')!.textContent = `${itemName(id)}：${itemNote(id)}`; };
+      b.onclick = () => {
+        const note = root.querySelector<HTMLElement>('#pouchNote')!;
+        note.textContent = `${itemName(id)}：${itemNote(id)}`;
+        if (FOOD[id]) {
+          const eat = document.createElement('button'); eat.type = 'button'; eat.textContent = '食べる';
+          eat.onclick = () => {
+            if (kit.count(id) <= 0) return;
+            kit.inv[id]--; wild.hp = Math.min(wild.maxHp, wild.hp + FOOD[id]); kit.onChange(); wild.onChange();
+            say(`${itemName(id)}を食べた（体力 ${wild.hp}/${wild.maxHp}）`); render();
+          };
+          note.append(' ', eat);
+        }
+      };
     });
     root.querySelectorAll<HTMLElement>('[data-tool]').forEach((el) => {
       const t = kit.tools[Number(el.dataset.tool)];
@@ -119,6 +136,28 @@ export function pouch(root: HTMLElement, kit: Kit, say: (t: string) => void) {
     root.querySelectorAll<HTMLButtonElement>('[data-make]').forEach((b) => (b.onclick = () => {
       const r = RECIPES.find((x) => x.id === b.dataset.make)!;
       if (kit.craft(r)) { say(`${r.name}をつくった${r.id === 'bow' ? '（構えた状態。攻撃ボタンで矢を射る）' : ''}`); render(); }
+    }));
+  }
+
+  function friendsView() {
+    const state = getState();
+    const list = state ? state.creatures.filter((c) => wild.tamed(c.id)) : [];
+    if (!list.length) return `<p class="note">まだ仲間がいません。えさ（草食には木の実や植物の繊維、肉食には肉）を持ってゆっくり近づき、アクションボタンで何度かえさをやると心を許してくれます。</p>
+      <p class="note">大きな四つ足の仲間には背中に乗れます。仲間どうしにえさをやると、繁殖の準備が整い、生まれた子も仲間になります。長く生き延びた強い個体は「ぬし」になり、手強い相手です。</p>`;
+    return `<ul class="pouch-gear">${list.map((c) => {
+      const b = wild.bonds.get(c.id)!;
+      const form = archetype(c.genes.form);
+      const life = Math.min(1, c.age / lifeOf(c.genes));
+      const stage = life < .22 ? '子ども' : life < .8 ? 'おとな' : 'お年寄り';
+      return `<li><span class="thumb big">${form?.emoji ?? '🐾'}</span><div><b>「${esc(b.name)}」${esc(form?.name ?? '')}</b>
+        <small>${stage}・体力 ${Math.round(c.health * 100)}%・空腹 ${Math.round(c.hunger * 100)}%${rideable(c) ? '・乗れる' : ''}${c.fertility > .6 ? '・繁殖の準備ができている' : ''}</small></div>
+        <button type="button" data-follow="${c.id}">${b.follow ? '待たせる' : 'ついてこさせる'}</button></li>`;
+    }).join('')}</ul><p class="note">体力：${wild.hp}/${wild.maxHp}（ハート${wild.maxHp / HEART}つ）</p>`;
+  }
+  function wireFriends() {
+    root.querySelectorAll<HTMLButtonElement>('[data-follow]').forEach((b) => (b.onclick = () => {
+      const bond = wild.bonds.get(Number(b.dataset.follow));
+      if (bond) { bond.follow = !bond.follow; wild.onChange(); render(); }
     }));
   }
 

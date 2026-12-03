@@ -16,7 +16,10 @@ const DETAIL_RANGE = 38;
 /** 当たり判定を付ける範囲（m）。 */
 const SOLID_RANGE = 24;
 
-type View = ReturnType<typeof creatureView> & { creature: Creature; leaving: boolean; lift: number; solid?: Collider };
+type View = ReturnType<typeof creatureView> & { creature: Creature; leaving: boolean; lift: number; solid?: Collider; ring?: THREE.Mesh };
+export type Mark = 'boss' | 'tamed' | 'hostile' | undefined;
+const ringGeo = new THREE.RingGeometry(.9, 1.05, 28);
+const ringMats = { boss: new THREE.MeshBasicMaterial({ color: 0xff6b4a, transparent: true, opacity: .8, side: THREE.DoubleSide, depthWrite: false }), tamed: new THREE.MeshBasicMaterial({ color: 0x8fe3ff, transparent: true, opacity: .75, side: THREE.DoubleSide, depthWrite: false }), hostile: new THREE.MeshBasicMaterial({ color: 0xffb04a, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false }) };
 
 export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, colliders: ColliderWorld, drawRange = DRAW_RANGE, shadows = false) {
   const views = new Map<number, View>();
@@ -27,12 +30,13 @@ export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, coll
 
   function remove(v: View) {
     group.remove(v.root);
+    v.ring?.removeFromParent();
     v.dispose();
     if (v.solid) { v.solid.enabled = false; spare.push(v.solid); }
     views.delete(v.creature.id);
   }
 
-  function update(state: State, focus: THREE.Vector3, nowSec: number, dt: number) {
+  function update(state: State, focus: THREE.Vector3, nowSec: number, dt: number, markOf: (id: number) => Mark = () => undefined, hide?: number) {
     const alive = new Set<number>();
     for (const c of state.creatures) {
       const x = c.x * S, z = c.z * S;
@@ -75,8 +79,17 @@ export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, coll
       const swimming = ground.heightAt(p.x, p.z) < -.14 * V && !c.flying;
       const visible = v.update(nowSec, d > DETAIL_RANGE, v.leaving, swimming, holding, !!c.flying, armed, leader);
       if (!visible && v.leaving) { remove(v); continue; }
+      // ぬしは大きく、仲間・ぬし・向かってくる個体には足元に輪を出す。
+      const mark = v.leaving ? undefined : markOf(c.id);
+      if (mark === 'boss') v.root.scale.multiplyScalar(1.5);
+      if (mark) {
+        if (!v.ring) { v.ring = new THREE.Mesh(ringGeo, ringMats[mark]); v.ring.rotation.x = -Math.PI / 2; group.add(v.ring); }
+        v.ring.material = ringMats[mark];
+        const r = Math.max(.5, bodyRadius(c.genes) * (mark === 'boss' ? 2.4 : 1.6));
+        v.ring.scale.setScalar(r); v.ring.position.set(p.x, ground.heightAt(p.x, p.z) + .06, p.z);
+      } else if (v.ring) { v.ring.removeFromParent(); v.ring = undefined; }
       // 近くの個体だけ当たり判定を持つ（飛んでいる・木の上の個体は持たない）。
-      const solid = !v.leaving && d < SOLID_RANGE && !c.flying && c.perch === undefined && !swimming;
+      const solid = !v.leaving && d < SOLID_RANGE && !c.flying && c.perch === undefined && !swimming && c.id !== hide;
       if (solid) {
         const r = Math.max(.18, bodyRadius(c.genes) * .8);
         if (!v.solid) v.solid = spare.pop() ?? colliders.add({ id: `creature${c.id}`, kind: 'cyl', x: p.x, z: p.z, r, bottom: p.y, top: p.y + 1, dynamic: true, cameraIgnore: true, climbable: false, tags: ['creature'] });

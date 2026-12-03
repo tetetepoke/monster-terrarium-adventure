@@ -23,6 +23,9 @@ import { combat } from './combat';
 import type { Kit } from './kit';
 import type { Remains } from './remains';
 import { itemName } from './items';
+import { HEART, likes, rideable, type Wildlife } from './wildlife';
+import { bodySize } from '../mt/animal-shape';
+import { archetype } from '../mt/bestiary';
 import { HORIZONTAL as S, toUnits } from './scale';
 
 export type PlayerSave = { x: number; y: number; z: number; facing: number; yaw: number };
@@ -36,7 +39,7 @@ Object.assign(INPUT_CONFIG.keyboard, { Break: ['KeyF', 'KeyQ'], Form: [], Scan: 
 
 let inputReady = false;
 
-export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) => void, ui: { stickBase: HTMLElement; stickKnob: HTMLElement; jump: HTMLElement; attack: HTMLElement; action: HTMLElement; map: HTMLElement; stamina: HTMLElement }) {
+export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: (text: string) => void, ui: { stickBase: HTMLElement; stickKnob: HTMLElement; jump: HTMLElement; attack: HTMLElement; action: HTMLElement; map: HTMLElement; stamina: HTMLElement; hearts: HTMLElement; foe: HTMLElement; hurt: HTMLElement }) {
   const mobile = matchMedia('(pointer: coarse)').matches;
   let quality: Quality = mobile ? 'mid' : 'high';
   const renderer = new THREE.WebGLRenderer({ antialias: !mobile, powerPreference: 'high-performance' });
@@ -97,7 +100,8 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
     world = adventureWorld(scene, land, settings, seed, ground, colliders, quality);
     layer = creaturesLayer(scene, ground, colliders, QUALITY[quality].range, QUALITY[quality].creatureShadow);
     climber = new Climber(ground);
-    fight = combat(scene, kit, ground, say);
+    fight = combat(scene, kit, ground, say, wild);
+    wild.setSeed(seed); wild.riding = null;
     remainsShown = '';
     scene.add(visual.root);
     player = new PlayerController(visual, colliders);
@@ -133,10 +137,24 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
   let remainsShown = '';
   const head = new THREE.Vector3(), aim = new THREE.Vector3();
 
-  /** 近くで拾える・採れるもの（亡きがら・茂み）。 */
+  const WALK = TUNING.walk, RUN = TUNING.run;
+  /** 近くで拾える・採れるもの（亡きがら・茂み）、えさをやれる・乗れる生き物。 */
   function nearby(state: State, remains: Remains[]) {
     if (!player) return undefined;
     const p = player.pos;
+    if (wild.riding !== null) return { label: '降りる', run: () => dismount(state) };
+    const close = state.creatures.filter((c) => c.health > 0 && !c.flying && (archetype(c.genes.form)?.primate ?? 0) < 3 && Math.hypot(c.x * S - p.x, c.z * S - p.z) < 2.6 + bodySize(c.genes))
+      .sort((a, b) => Math.hypot(a.x * S - p.x, a.z * S - p.z) - Math.hypot(b.x * S - p.x, b.z * S - p.z));
+    for (const c of close) {
+      if (wild.tamed(c.id) && rideable(c) && c.hunger < .65) return { label: '乗る', run: () => { wild.riding = c.id; say(`「${wild.nameOf(c)}」に乗った（もう一度押すと降りる）`); } };
+      const food = ['mta_cooked_meat', 'mta_meat', 'mta_berry', 'mta_plant_fiber'].find((id) => kit.count(id) > 0 && likes(c, id));
+      if (food) return { label: 'えさ', run: () => {
+        kit.inv[food]--; kit.onChange();
+        const r = wild.feed(c, food, state.elapsed);
+        const kind = archetype(c.genes.form)?.name ?? '生き物';
+        say(r === 'tamed' ? `${kind}が心を許した。「${wild.nameOf(c)}」が仲間になった` : r === 'fed' ? `「${wild.nameOf(c)}」は元気になった（繁殖の準備ができた）` : `${kind}は${itemName(food)}を食べた（もう少しでなついてくれそう）`);
+      } };
+    }
     const bones = remains.find((r) => r.drops.length && Math.hypot(r.x * S - p.x, r.z * S - p.z) < 2.4);
     if (bones) return { label: '拾う', run: () => {
       const names = new Map<string, number>();
@@ -149,9 +167,43 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
       // 茂みは生き物の食べ物でもある。採ると、そのぶん実りが減る。
       bush.amount = Math.max(0, bush.amount - .25);
       kit.add('mta_plant_fiber');
-      say('植物の繊維を手に入れた（茂みの実りが少し減った）');
+      const berry = bush.amount > .3 && Math.random() < .55;
+      if (berry) kit.add('mta_berry');
+      say(`植物の繊維${berry ? 'と木の実' : ''}を手に入れた（茂みの実りが少し減った）`);
     } };
     return undefined;
+  }
+
+  function dismount(state: State) {
+    const c = state.creatures.find((k) => k.id === wild.riding);
+    wild.riding = null;
+    TUNING.walk = WALK; TUNING.run = RUN;
+    if (player) { player.teleport(player.pos.x + Math.cos(player.facing) * 1.4, player.pos.z - Math.sin(player.facing) * 1.4); }
+    say(c ? `「${wild.nameOf(c)}」から降りた` : '降りた');
+  }
+  let hurtFlash = 0, heartsShown = '';
+  /** 生き物の攻撃を受けた。盾があれば防ぐ。 */
+  function hurt(amount: number, by: { genes: { form?: number } }) {
+    if (!player || !ground) return;
+    let dmg = amount;
+    if (kit.shieldOn && kit.shield && !kit.bowOn) {
+      dmg = Math.max(0, amount - kit.shield.defense * .5);
+      kit.shield.uses--;
+      if (kit.shield.uses <= 0) { kit.shield = undefined; kit.shieldOn = false; say('盾が壊れた'); }
+      kit.onChange();
+    }
+    dmg = Math.max(dmg > 0 ? 1 : 0, Math.round(dmg - kit.armorDefense() * .4));
+    wild.hp = Math.max(0, wild.hp - dmg);
+    hurtFlash = .35;
+    if (wild.hp <= 0) {
+      // 気を失う：島の始まりの場所で目を覚ます（持ち物はそのまま）。
+      wild.hp = wild.maxHp; wild.hostile.clear(); wild.riding = null;
+      TUNING.walk = WALK; TUNING.run = RUN;
+      climber && (climber.active = false);
+      player.teleport(ground.spawn.x, ground.spawn.z);
+      say('気を失った……。目を覚ますと、見覚えのある場所にいた');
+    } else if (dmg) say(`${archetype(by.genes.form)?.name ?? '生き物'}の攻撃を受けた（−${dmg}）`);
+    wild.onChange();
   }
 
   function frame(dt: number, state: State, env: Environment | undefined, light: number, nowSec: number, remains: Remains[], paused = false) {
@@ -163,7 +215,10 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
     if (stamina.exhausted) input.run = false;
     TUNING.swim = stamina.exhausted ? SWIM_SPEED * .5 : SWIM_SPEED;
     const wish = new THREE.Vector3().addScaledVector(forward, input.moveY).addScaledVector(right, input.moveX);
-    if (!climber.active) climber.tryStart(player, wish, stamina, dt);
+    const mount = wild.riding !== null ? state.creatures.find((c) => c.id === wild.riding) : undefined;
+    if (wild.riding !== null && !mount) { wild.riding = null; TUNING.walk = WALK; TUNING.run = RUN; say('乗っていた仲間がいなくなった'); }
+    if (mount) { TUNING.walk = WALK * 1.7; TUNING.run = RUN * 1.9; }
+    if (!climber.active && !mount) climber.tryStart(player, wish, stamina, dt);
     if (climber.active) {
       climber.update(dt, player, input, right, stamina);
       input.jump = false;
@@ -176,8 +231,16 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
       const moving = player.horizontalSpeed > .6;
       const effort = player.state === 'Swim' ? (moving ? 'swim' : 'rest')
         : moving && player.horizontalSpeed > TUNING.walk + .4 ? 'run' : 'rest';
-      stamina.update(dt, effort, player.onGround || player.state === 'Swim' && !moving);
+      stamina.update(dt, mount ? 'rest' : effort, player.onGround || player.state === 'Swim' && !moving);
     }
+    if (mount) {
+      // 乗っている生き物は主人公と一緒に動く（生態系の位置も書き換える）。
+      mount.x = player.pos.x / S; mount.z = player.pos.z / S; mount.angle = player.facing;
+      mount.moving = player.moving; mount.action = player.horizontalSpeed > WALK * 1.8 ? 'flee' : 'walk';
+      mount.target = { x: mount.x, z: mount.z }; mount.rethink = 1.5; mount.peer = undefined; mount.path = undefined;
+      visual.root.position.y += bodySize(mount.genes) * .95;
+    }
+    wild.update(state, player.pos, dt, hurt);
     // 攻撃・拾う・装備の切り替え
     const targets = world.targets();
     if ((input.breakForm || input.actionR) && !climber.active) {
@@ -197,7 +260,7 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
     if (d > ground.limitRadius) { player.pos.x *= ground.limitRadius / d; player.pos.z *= ground.limitRadius / d; }
     visual.update(dt);
     cam.update(dt, player.pos, player.moving, player.facing);
-    layer.update(state, player.pos, nowSec, dt);
+    layer.update(state, player.pos, nowSec, dt, (id) => wild.bosses.has(id) ? 'boss' : wild.tamed(id) ? 'tamed' : (wild.hostile.get(id) ?? 0) > performance.now() ? 'hostile' : undefined, wild.riding ?? undefined);
     world.update(state, env, nowSec, light, player.pos);
     renderer.render(scene, camera);
     // スタミナの輪（主人公の横）。満タンがしばらく続いたら隠す。
@@ -209,6 +272,21 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
       ui.stamina.style.transform = `translate(${(head.x * .5 + .5) * w + 46}px, ${(-head.y * .5 + .5) * h - 20}px)`;
       ring.style.strokeDashoffset = String(100 - stamina.ratio * 100);
       ui.stamina.classList.toggle('tired', stamina.exhausted);
+    }
+    // ハートと、戦っている相手の体力
+    const hs = `${wild.hp}/${wild.maxHp}`;
+    if (hs !== heartsShown) {
+      heartsShown = hs;
+      const n = wild.maxHp / HEART;
+      ui.hearts.innerHTML = Array.from({ length: n }, (_, i) => { const f = Math.max(0, Math.min(1, (wild.hp - i * HEART) / HEART)); return `<i style="--f:${f}"></i>`; }).join('');
+    }
+    hurtFlash = Math.max(0, hurtFlash - dt); ui.hurt.style.opacity = String(hurtFlash * 1.6);
+    const foe = wild.foe !== null && performance.now() < wild.foeUntil ? state.creatures.find((c) => c.id === wild.foe) : undefined;
+    ui.foe.hidden = !foe;
+    if (foe) {
+      const boss = wild.bosses.has(foe.id);
+      ui.foe.innerHTML = `<span>${boss ? `${archetype(foe.genes.form)?.name ?? ''}のぬし「${wild.nameOf(foe)}」` : archetype(foe.genes.form)?.name ?? '生き物'}</span><b style="--f:${Math.max(0, foe.health)}"></b>`;
+      ui.foe.classList.toggle('boss', boss);
     }
     if (nowSec - mapAt > .2) { mapAt = nowSec; map.update(state, player.pos.x, player.pos.z, player.facing, cam.yaw); }
     // 端末が重いときは解像度を下げる（テラリウムの描画と同じ考え方）。
@@ -243,6 +321,16 @@ export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) =
     /** テスト用：主人公を置く・崖を探す。 */
     test: {
       teleport(x: number, z: number) { if (climber) climber.active = false; player?.teleport(x, z); },
+      /** 生き物のすぐそばに立つ（テスト用）。 */
+      nearCreature(state: State, diet: 'plant' | 'meat' | 'any') {
+        if (!player || !cam) return undefined;
+        const c = state.creatures.find((k) => k.health > 0 && !k.flying && !k.genes.fins && (archetype(k.genes.form)?.primate ?? 0) < 3 && (diet === 'any' || k.genes.diet === diet));
+        if (!c) return undefined;
+        if (climber) climber.active = false;
+        player.teleport(c.x * S + 1.2, c.z * S);
+        player.facing = -Math.PI / 2; cam.setView(Math.PI / 2);
+        return c.id;
+      },
       /** いちばん近い木・岩・鉱石の手前に立って、それを向く。 */
       faceNearest(kind: 'tree' | 'rock' | 'ore') {
         if (!player || !world || !cam) return undefined;

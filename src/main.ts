@@ -15,6 +15,7 @@ import { ADVENTURE_TIME } from './adventure/scale';
 import { Kit, worldEra } from './adventure/kit';
 import { RemainsTracker } from './adventure/remains';
 import { pouch } from './adventure/pouch';
+import { Wildlife } from './adventure/wildlife';
 import { loadSave, writeSave, type AdventureSave, type Mode } from './save';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -43,8 +44,9 @@ function notice(text: string, ms = 5200) { eventLine.textContent = text; notifyU
 const terrarium = makeScene(terrariumHost);
 const kit = new Kit();
 const remains = new RemainsTracker();
-const adventure = adventureMode(adventureHost, kit, (t) => notice(t, 3200), { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), attack: $('attack-button'), action: $('action-button'), map: $('minimap'), stamina: $('stamina') });
-const bag = pouch($('pouch'), kit, (t) => notice(t, 3200));
+const wild = new Wildlife();
+const adventure = adventureMode(adventureHost, kit, wild, (t) => notice(t, 3200), { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), attack: $('attack-button'), action: $('action-button'), map: $('minimap'), stamina: $('stamina'), hearts: $('hearts'), foe: $('foe'), hurt: $('hurt') });
+const bag = pouch($('pouch'), kit, wild, () => sim?.state, (t) => notice(t, 3200));
 const pouchButton = $<HTMLButtonElement>('pouch-button');
 pouchButton.addEventListener('click', () => togglePouch());
 function togglePouch() { if (!sim || mode !== 'adventure') return; if (bag.open) bag.hide(); else bag.show(worldEra(sim.state)); }
@@ -53,7 +55,7 @@ const qualityNames = { low: '低', mid: '中', high: '高' } as const;
 
 function snapshot(): AdventureSave | undefined {
   if (!world || !sim) return undefined;
-  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list };
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list, wild: wild.save() };
 }
 let saving = false;
 async function persist() {
@@ -69,6 +71,7 @@ let builtMarks: unknown;
 function assemble(save: AdventureSave) {
   world = save;
   kit.load(save.kit);
+  wild.load(save.wild);
   remains.load(save.remains); remains.reset();
   landedBefore = Boolean(save.player);
   builtFrontier = save.state.frontier ?? 0; builtMarks = save.state.landMarks;
@@ -233,7 +236,7 @@ function frame(now: number) {
     accumulator += dt;
     while (accumulator >= STEP) { sim.step(STEP * ADVENTURE_TIME, daylight); accumulator -= STEP; }
     const p = adventure.unitPosition;
-    if (p) applyPresence(sim.state, p, adventure.running);
+    if (p) applyPresence(sim.state, p, adventure.running, (id) => wild.tamed(id), ['mta_berry', 'mta_meat', 'mta_cooked_meat', 'mta_plant_fiber'].some((id) => kit.count(id) > 0));
   } else {
     accumulator += dt * speed;
     let budget = 64;
@@ -268,7 +271,7 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.t
 // テスト用の窓口（?test のときだけ）。
 if (location.search.includes('test')) {
   (window as unknown as { __mta: unknown }).__mta = {
-    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, get state() { return sim?.state; },
+    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, get state() { return sim?.state; },
     async save() { await persist(); },
   };
 }

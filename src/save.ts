@@ -7,6 +7,7 @@ import type { State } from './mt/ecosystem';
 import type { PlayerSave } from './adventure/adventure-mode';
 import { validKit, type KitSave } from './adventure/kit';
 import type { Remains } from './adventure/remains';
+import type { WildSave } from './adventure/wildlife';
 
 export const PREFIX = 'mtAdventure.';
 export const SAVE_VERSION = 1;
@@ -23,6 +24,8 @@ export type AdventureSave = {
   kit?: KitSave;
   /** 生き物の亡きがら（箱庭の単位）。 */
   remains?: Remains[];
+  /** 生き物との関係（仲間）と主人公の体力（Phase 4）。 */
+  wild?: WildSave;
 };
 
 const asWorld = (s: AdventureSave) => ({ version: 4 as const, seed: s.seed, settings: s.settings, born: s.born, saved: s.saved, state: s.state });
@@ -35,6 +38,7 @@ export function validSave(v: unknown): v is AdventureSave {
   if (s.options?.quality !== undefined && !['low', 'mid', 'high'].includes(s.options.quality)) return false;
   if (s.kit !== undefined && !validKit(s.kit)) return false;
   if (s.remains !== undefined && !Array.isArray(s.remains)) return false;
+  if (s.wild !== undefined && (typeof s.wild !== 'object' || typeof s.wild.bonds !== 'object')) return false;
   return validWorld(asWorld(s));
 }
 

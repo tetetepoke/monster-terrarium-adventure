@@ -89,6 +89,21 @@ with sync_playwright() as p:
     page.keyboard.press('KeyZ'); time.sleep(.4)  # 装備を切り替え（弓→斧）
     page.keyboard.press('KeyF'); time.sleep(.22)
     page.screenshot(path='shots/12-swing.png')
+    # Phase 4：えさをやって仲間にする・狩る・ハート
+    page.evaluate("window.__mta.kit.add('mta_berry', 6)")
+    tame = None
+    cid = page.evaluate("window.__mta.adventure.test.nearCreature(window.__mta.state, 'plant')")
+    if cid is not None:
+        for _ in range(8):
+            page.evaluate(f"window.__mta.adventure.test.nearCreature(window.__mta.state, 'plant')")
+            time.sleep(.25)
+            page.keyboard.press('KeyE'); time.sleep(.35)
+            if page.evaluate("[...window.__mta.wild.bonds.values()].some(b => b.tamed)"): break
+        tame = page.evaluate("[...window.__mta.wild.bonds.values()].map(b => ({name: b.name, tamed: b.tamed, trust: b.trust}))")
+        page.screenshot(path='shots/13-tamed.png')
+    page.keyboard.press('KeyI'); time.sleep(.6); page.click('[data-tab=friends]'); time.sleep(.6)
+    page.screenshot(path='shots/14-friends.png'); page.click('[data-close]'); time.sleep(.3)
+    hearts = page.evaluate("document.querySelectorAll('#hearts i').length")
     # 地図を広げる
     page.click('#minimap'); time.sleep(.6)
     page.screenshot(path='shots/7-map.png')
@@ -108,9 +123,9 @@ with sync_playwright() as p:
     again = page.evaluate('({mode: window.__mta.mode, pop: window.__mta.state?.creatures.length})')
     browser.close()
 
-print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'gather': gather, 'crafted': crafted, 'arrows_after_shot': shot, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
+print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'gather': gather, 'crafted': crafted, 'arrows_after_shot': shot, 'tame': tame, 'hearts': hearts, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
 dist = ((moved['x'] - start['x']) ** 2 + (moved['z'] - start['z']) ** 2) ** .5
 print('walked', round(dist, 1), 'm; penetration', moved['penetration'])
 print('errors', errors)
-ok = len(crafted['tools']) >= 1 and crafted['bow'] and shot == crafted['arrows'] - 1 and (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
+ok = hearts == 5 and (tame is None or any(t['tamed'] for t in tame)) and len(crafted['tools']) >= 1 and crafted['bow'] and shot == crafted['arrows'] - 1 and (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
 sys.exit(0 if ok else 1)

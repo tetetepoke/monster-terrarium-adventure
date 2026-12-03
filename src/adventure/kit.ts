@@ -9,6 +9,7 @@ import { RECIPES, registerItems, type Era, type Recipe } from './items';
 
 export type Bow = { uses: number };
 export type Shield = { defense: number; uses: number; max: number; boned: boolean };
+export type Armor = { id: string; name: string; defense: number };
 export type KitSave = {
   inv: Record<string, number>;
   tools: SavedTool[];
@@ -17,6 +18,8 @@ export type KitSave = {
   shield?: Shield; shieldOn: boolean;
   /** 弓を構えている（攻撃で矢を射る）か。 */
   bowOn: boolean;
+  /** 防具（Phase 6）。 */
+  armor?: Armor; armors?: Armor[];
 };
 
 export const BOW_USES = 40;
@@ -32,11 +35,15 @@ export class Kit {
   shield?: Shield;
   shieldOn = false;
   bowOn = false;
+  /** 着ている防具と、持っている防具。 */
+  armor?: Armor;
+  armors: Armor[] = [];
   /** 変化があったら描き直し・保存のために呼ばれる。 */
   onChange: () => void = () => {};
 
   constructor() { registerItems(); }
 
+  armorDefense() { return this.armor?.defense ?? 0; }
   get weapon() { return this.equipped !== null ? this.tools[this.equipped] ?? null : null; }
   count(id: string) { return this.inv[id] ?? 0; }
   add(id: string, n = 1) { this.inv[id] = this.count(id) + n; this.onChange(); }
@@ -115,16 +122,20 @@ export class Kit {
   save(): KitSave {
     return {
       inv: { ...this.inv }, tools: this.tools.map((t) => ({ design: t.design, uses: t.uses, capacity: t.stats.durability })),
-      equipped: this.equipped, bow: this.bow, arrows: this.arrows, feathered: this.feathered, shield: this.shield, shieldOn: this.shieldOn, bowOn: this.bowOn,
+      equipped: this.equipped, bow: this.bow, arrows: this.arrows, feathered: this.feathered, shield: this.shield, shieldOn: this.shieldOn, bowOn: this.bowOn, armor: this.armor, armors: this.armors,
     };
   }
   load(s: KitSave | undefined) {
+    this.inv = {}; this.tools = []; this.equipped = null; this.bow = undefined; this.arrows = 0; this.feathered = 0;
+    this.shield = undefined; this.shieldOn = false; this.bowOn = false; this.armor = undefined; this.armors = [];
     if (!s) return;
     this.inv = Object.fromEntries(Object.entries(s.inv ?? {}).filter(([id, n]) => ITEMS[id] && MATERIALS[ITEMS[id].mat] && Number.isFinite(n) && n > 0));
     this.tools = (s.tools ?? []).map(restoreTool).filter((t): t is Tool => !!t);
     this.equipped = s.equipped !== null && s.equipped !== undefined && s.equipped < this.tools.length ? s.equipped : null;
     this.bow = s.bow; this.arrows = Math.max(0, s.arrows | 0); this.feathered = Math.min(this.arrows, Math.max(0, s.feathered | 0));
     this.shield = s.shield; this.shieldOn = !!s.shield && s.shieldOn; this.bowOn = !!s.bow && s.bowOn;
+    this.armors = Array.isArray(s.armors) ? s.armors.filter((a) => a && Number.isFinite(a.defense)) : [];
+    this.armor = s.armor && this.armors.some((a) => a.id === s.armor!.id) ? this.armors.find((a) => a.id === s.armor!.id) : undefined;
   }
 }
 

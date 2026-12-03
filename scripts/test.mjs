@@ -127,6 +127,53 @@ try {
     assert.ok(Math.abs(tracker.list[0].x - gone.x) < 1e-9 && tracker.list[0].drops.includes('mta_bone'));
   });
 
+  const { Wildlife, maxHpOf, likes } = await server.ssrLoadModule('/src/adventure/wildlife.ts');
+  await test('狩り：攻撃で体力が減り、倒すと生態系が死んだ扱いにして亡きがらが残る', () => {
+    const seed = 11, settings = preset(0, seed), sim = ecosystem(seed, terrain(seed, settings), settings);
+    const wild = new Wildlife(); wild.setSeed(seed);
+    const tracker = new RemainsTracker(); tracker.update(sim.state);
+    const prey = sim.state.creatures.find((c) => c.genes.diet !== 'meat');
+    const before = sim.state.creatures.length;
+    let killed = false;
+    for (let i = 0; i < 40 && !killed; i++) killed = wild.damage(sim.state, prey, 10, { x: 0, z: 0 });
+    assert.ok(killed);
+    sim.step(.075, 1);
+    assert.ok(!sim.state.creatures.some((c) => c.id === prey.id), '生態系から消える');
+    assert.ok(sim.state.creatures.length < before + 2);
+    tracker.update(sim.state);
+    assert.ok(tracker.list.some((r) => r.drops.includes('mta_bone')), '亡きがらが残る');
+  });
+
+  await test('手懐け：好きなえさを何度かやると仲間になり、仲間の子も仲間になる', () => {
+    const seed = 12, settings = preset(0, seed), sim = ecosystem(seed, terrain(seed, settings), settings);
+    const wild = new Wildlife(); wild.setSeed(seed);
+    const herb = sim.state.creatures.find((c) => c.genes.diet === 'plant');
+    assert.equal(wild.feed(herb, 'mta_meat', 0), 'refuse', '草食は肉を食べない');
+    let r = '';
+    for (let i = 0; i < 5 && r !== 'tamed'; i++) r = wild.feed(herb, 'mta_berry', 0);
+    assert.equal(r, 'tamed'); assert.ok(wild.tamed(herb.id));
+    assert.equal(wild.feed(herb, 'mta_berry', 0), 'fed'); assert.equal(herb.fertility, 1, '仲間にえさで繁殖の準備');
+    const mate = sim.state.creatures.find((c) => c !== herb);
+    wild.bonds.set(mate.id, { trust: 1, tamed: true, name: 'x', follow: true });
+    const child = { ...herb, id: 9999, parents: [herb.id, mate.id] };
+    sim.state.creatures.push(child);
+    wild.update(sim.state, { x: 0, y: 0, z: 0 }, .1, () => {});
+    assert.ok(wild.tamed(9999));
+    const saved = JSON.parse(JSON.stringify(wild.save())); const again = new Wildlife(); again.load(saved);
+    assert.ok(again.tamed(herb.id));
+    assert.ok(maxHpOf(herb, true) > maxHpOf(herb, false), 'ぬしは体力が多い');
+  });
+
+  await test('反撃：肉食の生き物は近くの主人公を狙い、届けば攻撃する', () => {
+    const seed = 13, settings = preset(0, seed), sim = ecosystem(seed, terrain(seed, settings), settings);
+    const wild = new Wildlife(); wild.setSeed(seed);
+    const pred = sim.state.creatures.find((c) => c.genes.diet === 'meat') ?? sim.state.creatures[0];
+    pred.genes.diet = 'meat'; pred.hunger = .9;
+    let hurt = 0;
+    wild.update(sim.state, { x: pred.x * HORIZONTAL + .4, y: 0, z: pred.z * HORIZONTAL }, .1, (n) => { hurt += n; });
+    assert.equal(pred.action, 'hunt'); assert.ok(hurt > 0);
+  });
+
   await test('主人公が近づくと草食の生き物が逃げる（生態系のコードは変えずに）', () => {
     const seed = 99, settings = preset(0, seed);
     const land = terrain(seed, settings);

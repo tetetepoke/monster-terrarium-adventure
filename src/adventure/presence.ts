@@ -7,11 +7,12 @@ import type { State } from '../mt/ecosystem';
 /** 気づく距離（箱庭の単位。地上ではこの8倍のメートル）。 */
 export const NOTICE = 1.5;
 
-export function applyPresence(state: State, player: Point, running: boolean) {
-  const reach = running ? NOTICE * 1.6 : NOTICE;
+/** tamed：仲間（逃げない）。carryingFood：えさを持ってゆっくり歩いていると、近くまで寄れる。 */
+export function applyPresence(state: State, player: Point, running: boolean, tamed: (id: number) => boolean = () => false, carryingFood = false) {
+  const reach = running ? NOTICE * 1.6 : carryingFood ? NOTICE * .28 : NOTICE;
   let startled = 0;
   for (const c of state.creatures) {
-    if (c.genes.diet === 'meat' || c.flying || c.perch !== undefined) continue;
+    if (c.genes.diet === 'meat' || c.flying || c.perch !== undefined || tamed(c.id)) continue;
     const d = Math.hypot(c.x - player.x, c.z - player.z);
     // 用心深さ：小さく臆病な個体ほど遠くで気づく。人の系統（道具を使う種族）は逃げない。
     const wary = reach * (1.25 - c.genes.aggression * .6) * (c.action === 'sleep' ? .5 : 1);

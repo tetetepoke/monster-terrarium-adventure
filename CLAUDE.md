@@ -23,6 +23,7 @@ MONSTER TERRARIUM の世界（地形・生態系・進化）と、ELEMENT 118 �
 - 地上では生態系の時間を 0.18 倍で進め、生き物の歩く速さを自然に見せる。
 - 崖（段丘）と川は地上でだけ加える地形（`src/adventure/ground.ts`）。生態系が使う箱庭の地形は変えない。
 - 素材は `items.ts`、持ち物と装備は `kit.ts`、攻撃と採集は `combat.ts`、亡きがらは `remains.ts`、ポーチ画面は `pouch.ts`。武器の性能計算と3Dモデルは ELEMENT 118 の `craft.ts` をそのまま使う。
+- 生き物との関わり（狩り・反撃・手懐け・仲間・騎乗・繁殖・ぬし）は `wildlife.ts`。生態系のコードは変えず、個体の体力・行動・目的地を外から書き込む。体力が0の個体は生態系が次の計算で取り除く。
 - 崖登りは `src/adventure/climbing.ts`、スタミナは `stamina.ts`、地図は `minimap.ts`。ELEMENT 118 の移動制御は変えず、登っている間だけ外から位置と見た目を動かす。
 
 ## 確認

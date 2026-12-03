@@ -2,7 +2,7 @@
 // - 木を叩く → 木の枝（斧なら確実）
 // - 岩を叩く → 鋭い石・重い石
 // - 鉱石を叩く → 鉱石（ハンマーなど打撃の強い道具が必要）
-// - 生き物に当たる → 驚いて逃げる（狩り・ダメージは Phase 4「生態系との融合」で入れる）
+// - 生き物に当たる → 体力が減る（Phase 4）。倒すと亡きがらが残る。肉食・気の荒い個体・ぬしは反撃してくる
 // 武器の性能（届く距離・攻撃の速さ・切る/叩く/突く）は ELEMENT 118 の製作の計算をそのまま使う。
 import * as THREE from 'three';
 import { toolMesh, weaponDimensions, type Tool } from '../e118/ch1/game/craft';
@@ -12,7 +12,9 @@ import type { Kit } from './kit';
 import type { AdventureGround } from './ground';
 import type { Target } from './world-view';
 import { arrowMesh, bowMesh, shieldMesh } from './items';
-import { HORIZONTAL as S, toUnits } from './scale';
+import { HORIZONTAL as S } from './scale';
+import type { Wildlife } from './wildlife';
+import { archetype } from '../mt/bestiary';
 
 type Stock = { left: number; next: number };
 const STOCK = { tree: 3, rock: 4, ore: 3 } as const;
@@ -22,7 +24,7 @@ const HARDNESS = { tree: 2, rock: 5, ore: 6 } as const;
 
 export type HitReport = (text: string) => void;
 
-export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, say: HitReport) {
+export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, say: HitReport, wild: Wildlife) {
   const stocks = new Map<string, Stock>();
   const hand = new THREE.Group(), left = new THREE.Group();
   scene.add(hand, left);
@@ -31,7 +33,7 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
   let held: THREE.Object3D | null = null, heldKey = '';
   let bow: THREE.Object3D | null = null, shield: THREE.Object3D | null = null;
   let swing = -1, swingLen = .5, struck = false;
-  const arrows: { mesh: THREE.Object3D; pos: THREE.Vector3; vel: THREE.Vector3; life: number; stuck: boolean; spread: number }[] = [];
+  const arrows: { mesh: THREE.Object3D; pos: THREE.Vector3; vel: THREE.Vector3; life: number; stuck: boolean; spread: number; power: number }[] = [];
 
   function refreshHeld() {
     const w = kit.weapon;
@@ -84,13 +86,16 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
     say(`${names.join('・')}を手に入れた`);
   }
 
-  /** 生き物を驚かせる（逃げる）。 */
-  function startle(state: State, cx: number, cz: number, from: { x: number; z: number }) {
-    const c = state.creatures.find((k) => Math.hypot(k.x * S - cx, k.z * S - cz) < bodyRadius(k.genes) + .6);
+  /** 生き物に当たったか調べ、当たれば体力を減らす。 */
+  function strike(state: State, cx: number, cz: number, from: { x: number; z: number }, power: number) {
+    const c = state.creatures.find((k) => k.health > 0 && !k.flying && Math.hypot(k.x * S - cx, k.z * S - cz) < bodyRadius(k.genes) + .6);
     if (!c) return false;
-    c.memory.danger = { x: toUnits(from.x), z: toUnits(from.z) };
-    c.stress = Math.max(c.stress, .8); c.rethink = 0;
-    say(c.genes.diet === 'meat' ? '肉食の生き物はひるんだ（戦いは次の段階で入ります）' : '生き物は驚いて逃げていった');
+    if (wild.tamed(c.id)) { say(`「${wild.nameOf(c)}」は仲間だ`); return true; }
+    if ((archetype(c.genes.form)?.primate ?? 0) >= 3) { say('この世界の人には攻撃しない'); return true; }
+    const boss = wild.bosses.has(c.id);
+    const killed = wild.damage(state, c, power, from);
+    const name = boss ? `${archetype(c.genes.form)?.name ?? '生き物'}のぬし` : archetype(c.genes.form)?.name ?? '生き物';
+    say(killed ? `${name}を倒した。亡きがらから素材を拾える` : `${name}に当たった（${Math.round(power)}）`);
     return true;
   }
 
@@ -113,7 +118,7 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
         if (d < bestD) { bestD = d; best = t; }
       }
       const cx = pos.x + fx * reach * .7, cz = pos.z + fz * reach * .7;
-      if (startle(state, cx, cz, pos)) return;
+      if (strike(state, cx, cz, pos, w ? w.stats.attack : 3)) { if (w) { const broke = kit.wear(3); if (broke) say(`${broke}が壊れた`); } return; }
       if (best) harvest(best, w);
     };
   }
@@ -130,7 +135,7 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
     dir.y += .06;
     const spread = feather ? .015 : .07;
     dir.x += (Math.random() - .5) * spread; dir.y += (Math.random() - .5) * spread; dir.z += (Math.random() - .5) * spread;
-    arrows.push({ mesh, pos: start, vel: dir.normalize().multiplyScalar(36), life: 12, stuck: false, spread });
+    arrows.push({ mesh, pos: start, vel: dir.normalize().multiplyScalar(36), life: 12, stuck: false, spread, power: feather ? 9 : 7 });
     scene.add(mesh);
   }
 
@@ -164,7 +169,7 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
           if (t.kind !== 'tree') continue;
           if (Math.hypot(a.pos.x - t.x, a.pos.z - t.z) < t.r + .05 && a.pos.y > t.y && a.pos.y < t.top) { hit = true; break; }
         }
-        if (!hit && startle(state, a.pos.x, a.pos.z, prev)) hit = true;
+        if (!hit && a.pos.y < ground.heightAt(a.pos.x, a.pos.z) + 2.5 && strike(state, a.pos.x, a.pos.z, prev, a.power)) { hit = true; a.life = .05; }
         if (hit) a.stuck = true;
         a.mesh.position.copy(a.pos);
         a.mesh.lookAt(a.pos.clone().add(a.vel));

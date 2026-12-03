@@ -17,6 +17,9 @@ export function dropsOf(g: Genome) {
   if (g.horns > .6 && !g.fins && g.legs >= 4) drops.push('mta_horn');
   if (g.fur > .45 && !g.fins && g.legs >= 2) drops.push('mta_hide');
   if ((g.wings ?? 0) > .5) drops.push('mta_feather', 'mta_feather');
+  // 体の大きな生き物（虫や魚以外）からは肉も取れる。
+  if (size > .5 && g.legs !== 6 && g.legs !== 8 && !g.fins) drops.push('mta_meat');
+  if (size > 1.1 && g.legs !== 6 && g.legs !== 8 && !g.fins) drops.push('mta_meat');
   return { drops, size: Math.max(.5, Math.min(1.6, size)) };
 }
 

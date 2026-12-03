@@ -40,6 +40,31 @@ with sync_playwright() as p:
     time.sleep(1)
     page.screenshot(path='shots/4-look.png')
     info = page.evaluate('({n: window.__mta.adventure.creatureCount, pop: window.__mta.state.creatures.length})')
+    # スタミナ：走り続けると減る
+    page.keyboard.down('ShiftLeft'); page.keyboard.down('KeyW'); time.sleep(2.5)
+    run = page.evaluate('window.__mta.adventure.debug()')
+    page.keyboard.up('KeyW'); page.keyboard.up('ShiftLeft')
+    # 崖登り：崖の下に立ち、壁に向かって進む
+    cliff = page.evaluate('window.__mta.adventure.test.findCliff()')
+    climb = None
+    if cliff:
+        page.evaluate(f"window.__mta.adventure.test.teleport({cliff['x']}, {cliff['z']})")
+        page.evaluate(f"window.__mta.adventure.test.face({cliff['uphill']} + Math.PI)")
+        time.sleep(.6)
+        before = page.evaluate('window.__mta.adventure.debug()')
+        page.keyboard.down('KeyW'); time.sleep(1.6)
+        during = page.evaluate('window.__mta.adventure.debug()')
+        page.screenshot(path='shots/6-climb.png')
+        time.sleep(3.5)
+        page.keyboard.up('KeyW')
+        after = page.evaluate('window.__mta.adventure.debug()')
+        climb = {'before_y': before['y'], 'during': during['climbing'], 'during_y': during['y'], 'after_y': after['y'], 'after_climbing': after['climbing'], 'stamina': after['stamina']}
+    # 川
+    river = page.evaluate('''(() => { const d = window.__mta.adventure.debug(); return d.river; })()''')
+    # 地図を広げる
+    page.click('#minimap'); time.sleep(.6)
+    page.screenshot(path='shots/7-map.png')
+    page.click('#minimap'); time.sleep(.3)
     page.evaluate('window.__mta.switchMode()')
     time.sleep(1.5)
     assert page.evaluate('window.__mta.mode') == 'terrarium'
@@ -55,9 +80,9 @@ with sync_playwright() as p:
     again = page.evaluate('({mode: window.__mta.mode, pop: window.__mta.state?.creatures.length})')
     browser.close()
 
-print(json.dumps({'start': start, 'moved': moved, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
+print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
 dist = ((moved['x'] - start['x']) ** 2 + (moved['z'] - start['z']) ** 2) ** .5
 print('walked', round(dist, 1), 'm; penetration', moved['penetration'])
 print('errors', errors)
-ok = dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
+ok = (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
 sys.exit(0 if ok else 1)

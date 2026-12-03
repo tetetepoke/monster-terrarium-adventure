@@ -106,10 +106,20 @@ html,body{overscroll-behavior:none;-webkit-user-select:none;user-select:none;-we
 #stickBase,#stickKnob{position:fixed;z-index:3;display:none;pointer-events:none;left:0;top:0;border-radius:50%}
 #stickBase{width:140px;height:140px;background:#ffffff1f;border:3px solid #ffffff59}
 #stickKnob{width:60px;height:60px;background:#ffffff73}
-body.adventure #clock{left:auto;right:max(4vw,env(safe-area-inset-right));top:calc(max(3.5vh,env(safe-area-inset-top)) + 54px);bottom:auto;text-align:right}
+body.adventure #clock{left:max(14px,env(safe-area-inset-left));right:auto;top:calc(max(12px,env(safe-area-inset-top)) + 104px);bottom:auto;text-align:left}
 body.adventure #clock time{font-size:clamp(20px,3vw,30px);letter-spacing:-.03em}
-body.adventure #clock div{justify-content:flex-end;font-size:11px}
+body.adventure #clock div{justify-content:flex-start;font-size:11px}
 body.adventure #census b{font-size:clamp(14px,2vw,20px)}
 #hint{z-index:4}
 #rotate{display:none}
 @media (pointer:coarse) and (orientation:portrait){body.adventure #rotate{display:block;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;border-radius:20px;background:#101b16e6;color:#e1eadc;font-size:13px;z-index:6;pointer-events:none}}
+body.adventure #census{left:max(14px,env(safe-area-inset-left));right:auto;top:calc(max(12px,env(safe-area-inset-top)) + 46px);align-items:flex-start}
+#minimap{position:fixed;z-index:4;right:max(14px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));width:clamp(92px,15vw,132px);aspect-ratio:1;border-radius:50%;overflow:hidden;border:2px solid #f4f8e566;background:#101b16aa;box-shadow:0 4px 18px #04110d88;transition:width .25s,border-radius .25s}
+#minimap canvas{width:100%;height:100%;display:block}
+#minimap.expanded{width:min(78vh,78vw);border-radius:14px;right:50%;transform:translateX(50%);top:max(8vh,env(safe-area-inset-top))}
+#stamina{position:fixed;z-index:4;left:0;top:0;width:38px;height:38px;pointer-events:none}
+#stamina svg{width:100%;height:100%;transform:rotate(-90deg)}
+#stamina circle{fill:none;stroke-width:5}
+#stamina .track{stroke:#10201899}
+#stamina .fill{stroke:#8fe36b;stroke-dasharray:100;stroke-linecap:round;transition:stroke .2s}
+#stamina.tired .fill{stroke:#ff6b4a}

@@ -15,6 +15,8 @@ export type AdventureSave = {
   state: State;
   player?: PlayerSave;
   mode: Mode;
+  /** 遊び方の設定（画質など）。 */
+  options?: { quality?: 'low' | 'mid' | 'high' };
 };
 
 const asWorld = (s: AdventureSave) => ({ version: 4 as const, seed: s.seed, settings: s.settings, born: s.born, saved: s.saved, state: s.state });
@@ -24,6 +26,7 @@ export function validSave(v: unknown): v is AdventureSave {
   const s = v as AdventureSave;
   if (s.version !== SAVE_VERSION || (s.mode !== 'terrarium' && s.mode !== 'adventure')) return false;
   if (s.player && ![s.player.x, s.player.y, s.player.z, s.player.facing, s.player.yaw].every(Number.isFinite)) return false;
+  if (s.options?.quality !== undefined && !['low', 'mid', 'high'].includes(s.options.quality)) return false;
   return validWorld(asWorld(s));
 }
 

@@ -9,7 +9,7 @@ import type { Collider, ColliderWorld } from '../e118/world/colliders';
 import type { AdventureGround } from './ground';
 import { HORIZONTAL as S, VERTICAL as V } from './scale';
 
-/** これより遠い個体はモデルを作らない（m）。霧で見えなくなる距離に合わせる。 */
+/** これより遠い個体はモデルを作らない（m、初期値。画質設定で変わる）。霧で見えなくなる距離に合わせる。 */
 const DRAW_RANGE = 120;
 /** これより遠い個体は粗いモデルで描く（m）。 */
 const DETAIL_RANGE = 38;
@@ -18,12 +18,12 @@ const SOLID_RANGE = 24;
 
 type View = ReturnType<typeof creatureView> & { creature: Creature; leaving: boolean; lift: number; solid?: Collider };
 
-export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, colliders: ColliderWorld, mobile: boolean) {
+export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, colliders: ColliderWorld, drawRange = DRAW_RANGE, shadows = false) {
   const views = new Map<number, View>();
   const spare: Collider[] = [];
   const group = new THREE.Group();
   scene.add(group);
-  const range = mobile ? DRAW_RANGE * .8 : DRAW_RANGE;
+  const range = drawRange;
 
   function remove(v: View) {
     group.remove(v.root);
@@ -44,7 +44,7 @@ export function creaturesLayer(scene: THREE.Scene, ground: AdventureGround, coll
         v = Object.assign(creatureView(c), { creature: c, leaving: false, lift: 0 });
         v.root.position.set(x, ground.heightAt(x, z), z);
         v.root.rotation.y = c.angle;
-        v.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = !mobile; });
+        v.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = shadows; });
         views.set(c.id, v);
         group.add(v.root);
       }

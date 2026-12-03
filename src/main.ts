@@ -38,11 +38,13 @@ let landedBefore = false;
 function notice(text: string, ms = 5200) { eventLine.textContent = text; notifyUntil = Date.now() + ms; }
 
 const terrarium = makeScene(terrariumHost);
-const adventure = adventureMode(adventureHost, { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button') });
+const adventure = adventureMode(adventureHost, { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), map: $('minimap'), stamina: $('stamina') });
+const qualityButton = $<HTMLButtonElement>('quality-button');
+const qualityNames = { low: '低', mid: '中', high: '高' } as const;
 
 function snapshot(): AdventureSave | undefined {
   if (!world || !sim) return undefined;
-  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode };
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality } };
 }
 let saving = false;
 async function persist() {
@@ -62,7 +64,9 @@ function assemble(save: AdventureSave) {
   const land = terrarium.build(save.seed, save.settings, builtFrontier, save.state.landMarks);
   sim = ecosystem(save.seed, land, save.settings, save.state);
   terrarium.observe(sim.state);
+  if (save.options?.quality) adventure.setQuality(save.options.quality);
   adventure.build(land, save.settings, save.seed, save.player);
+  qualityButton.textContent = `画質 ${qualityNames[adventure.quality]}`;
 }
 /** 開拓や長雨で地形が変わったら、両方の描画を作り直す（テラリウムと同じ）。 */
 function regrow() {
@@ -91,8 +95,8 @@ function showMode(next: Mode) {
 function showHint() {
   const touch = getLastDevice() === 'touch' || matchMedia('(pointer: coarse)').matches;
   hint.textContent = mode === 'adventure'
-    ? touch ? '左側をなぞって移動（端まで倒すと走る）· 右側をなぞって視点 · JUMP · 「空へ戻る」で上空へ'
-      : 'WASD 移動 · Shift 走る · ドラッグで視点 · Space ジャンプ · Tab で上空へ（ゲームパッド：−ボタン）'
+    ? touch ? '左側をなぞって移動（端まで倒すと走る）· 右側をなぞって視点 · 崖に向かって進むと登る · 地図はタップで拡大'
+      : 'WASD 移動 · Shift 走る · ドラッグで視点 · Space ジャンプ · 崖に向かって進むと登る · Tab で上空へ（ゲームパッド：−ボタン）'
     : 'ドラッグで回転 · 2本指で移動 · ピンチで拡大 · ダブルタップで動物を追う · 「地上へ降りる」で世界に降り立つ';
   hint.hidden = false;
   clearTimeout(hintTimer); hintTimer = window.setTimeout(() => (hint.hidden = true), 9000);
@@ -127,6 +131,13 @@ function switchMode() {
 }
 modeButton.addEventListener('click', switchMode);
 speedButton.addEventListener('click', () => { speed = speed === 1 ? 4 : speed === 4 ? 16 : 1; speedButton.textContent = `早送り ×${speed}`; });
+qualityButton.addEventListener('click', () => {
+  const next = adventure.quality === 'low' ? 'mid' : adventure.quality === 'mid' ? 'high' : 'low';
+  adventure.setQuality(next);
+  qualityButton.textContent = `画質 ${qualityNames[next]}`;
+  notice(next === 'low' ? '画質：低（動きの軽さを優先）' : next === 'mid' ? '画質：中' : '画質：高（影・草花・遠くの生き物が増えます）');
+  void persist();
+});
 guideButton.addEventListener('click', () => { if (world && sim) openGuide(sim.state, world.settings); });
 
 const times = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });

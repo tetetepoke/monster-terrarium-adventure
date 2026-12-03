@@ -11,7 +11,8 @@ const test = async (name, fn) => { await fn(); passed++; console.log('ok', name)
 try {
   const { terrain, preset } = await server.ssrLoadModule('/src/mt/world.ts');
   const { ecosystem } = await server.ssrLoadModule('/src/mt/ecosystem.ts');
-  const { adventureGround, findSpawn } = await server.ssrLoadModule('/src/adventure/ground.ts');
+  const { adventureGround, findSpawn, terrace, CLIFF_START } = await server.ssrLoadModule('/src/adventure/ground.ts');
+  const { Stamina, STAMINA_MAX } = await server.ssrLoadModule('/src/adventure/stamina.ts');
   const { HORIZONTAL, VERTICAL, ADVENTURE_TIME } = await server.ssrLoadModule('/src/adventure/scale.ts');
   const { applyPresence } = await server.ssrLoadModule('/src/adventure/presence.ts');
   const { validSave, PREFIX } = await server.ssrLoadModule('/src/save.ts');
@@ -22,9 +23,11 @@ try {
     const spawnU = findSpawn(land, seed);
     const ground = adventureGround(land, { x: spawnU.x * HORIZONTAL, z: spawnU.z * HORIZONTAL });
 
-    await test(`biome ${biome}: 地上の地形はテラリウムの地形を引き伸ばしたもの`, () => {
+    await test(`biome ${biome}: 地上の地形はテラリウムの地形を引き伸ばしたもの（低い所はそのまま）`, () => {
       for (const [ux, uz] of [[0, 0], [3, -2], [-5, 4], [spawnU.x, spawnU.z]]) {
-        assert.ok(Math.abs(ground.heightAt(ux * HORIZONTAL, uz * HORIZONTAL) - land.height(ux, uz) * VERTICAL) < 1e-9);
+        assert.ok(Math.abs(ground.unitHeight(ux, uz) - land.height(ux, uz)) < 1e-9);
+        const raw = land.height(ux, uz) * VERTICAL, x = ux * HORIZONTAL, z = uz * HORIZONTAL;
+        if (raw < CLIFF_START && ground.riverDistance(x, z) > 8) assert.ok(Math.abs(ground.heightAt(x, z) - raw) < 1e-9);
       }
       // 島の外は海の下へ下っていく。
       assert.ok(ground.heightAt(ground.limitRadius, 0) < 0);
@@ -32,12 +35,46 @@ try {
       assert.ok(ground.shoreRadius * 2 > 190, '冒険できる広さがある（直径約190m以上）');
     });
 
-    await test(`biome ${biome}: 降り立つ場所は乾いた歩ける地面`, () => {
+    await test(`biome ${biome}: 崖（段丘）はつながっていて、段の境目が急な壁になる`, () => {
+      let prev = terrace(0), steep = 0;
+      for (let h = .05; h < 60; h += .05) {
+        const t = terrace(h);
+        assert.ok(t >= prev - 1e-9 && t - prev < .05 * 14, `段丘はなめらかに上がる（h=${h.toFixed(2)}）`);
+        if ((t - prev) / .05 > 4) steep++;
+        prev = t;
+      }
+      assert.ok(steep > 0, '急な所（崖）がある');
+    });
+
+    await test(`biome ${biome}: 川は高い所から水辺まで流れ、浅くて歩いて渡れる`, () => {
+      if (!ground.river.length) return;
+      const first = ground.river[0], end = ground.river.at(-1);
+      assert.ok(ground.baseHeightAt(first.x, first.z) > ground.baseHeightAt(end.x, end.z));
+      assert.ok(ground.heightAt(end.x, end.z) < 1 || Math.hypot(end.x, end.z) > ground.shoreRadius, '水辺に届く');
+      const mid = ground.river[Math.floor(ground.river.length / 3)];
+      const w = ground.waterAt(mid.x, mid.z);
+      if (w !== null && w > 0.5) assert.ok(w - ground.heightAt(mid.x, mid.z) < 1.1, '泳がずに渡れる深さ');
+    });
+
+    await test(`biome ${biome}: 降り立つ場所は乾いた地面で、崖でも川でもない`, () => {
       assert.ok(land.walkable(spawnU.x, spawnU.z), 'walkable');
       assert.ok(ground.heightAt(ground.spawn.x, ground.spawn.z) > 0, '水の上ではない');
       assert.equal(ground.waterAt(ground.spawn.x, ground.spawn.z), null);
+      assert.ok(ground.cliffAt(ground.spawn.x, ground.spawn.z) < .05);
     });
   }
+
+  await test('スタミナ：ダッシュで減り、使い切るとへとへと、休むと戻る', () => {
+    const st = new Stamina();
+    for (let i = 0; i < 200; i++) st.update(.05, 'run', true);
+    assert.equal(st.value, 0); assert.ok(st.exhausted);
+    assert.ok(!st.spend(5), 'へとへとの間は使えない');
+    for (let i = 0; i < 400; i++) st.update(.05, 'rest', true);
+    assert.equal(st.value, STAMINA_MAX); assert.ok(!st.exhausted);
+    const air = new Stamina(); air.value = 50;
+    for (let i = 0; i < 100; i++) air.update(.05, 'rest', false);
+    assert.equal(air.value, 50, '空中や崖では回復しない');
+  });
 
   await test('主人公が近づくと草食の生き物が逃げる（生態系のコードは変えずに）', () => {
     const seed = 99, settings = preset(0, seed);

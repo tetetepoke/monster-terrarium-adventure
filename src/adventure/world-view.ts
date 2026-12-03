@@ -8,7 +8,15 @@ import { SNAG_TIME } from '../mt/nature';
 import type { Environment } from '../mt/environment';
 import type { Collider, ColliderWorld } from '../e118/world/colliders';
 import type { AdventureGround } from './ground';
-import { HORIZONTAL as S, VERTICAL as V } from './scale';
+import { HORIZONTAL as S } from './scale';
+import { RIVER_WIDTH } from './ground';
+
+export type Quality = 'low' | 'mid' | 'high';
+export const QUALITY = {
+  low: { ratio: 1, shadow: 0, seg: 150, tufts: 1400, range: 80, creatureShadow: false },
+  mid: { ratio: 1.4, shadow: 1024, seg: 200, tufts: 2800, range: 100, creatureShadow: false },
+  high: { ratio: 2, shadow: 2048, seg: 280, tufts: 6500, range: 125, creatureShadow: true },
+} as const;
 
 /** 木の高さの倍率（箱庭の木 2.5〜6.3 → 地上 4〜10 m）。 */
 const TREE = 1.6;
@@ -42,7 +50,8 @@ function swaying(mat: THREE.MeshStandardMaterial, time: Sway, amount: number) {
   };
 }
 
-export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Settings, seed: number, ground: AdventureGround, colliders: ColliderWorld, mobile: boolean) {
+export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Settings, seed: number, ground: AdventureGround, colliders: ColliderWorld, quality: Quality) {
+  const Q = QUALITY[quality];
   const rng = random(seed ^ 0x5eed);
   const [soil, grass, leaves] = palettes[settings.biome === 11 ? Math.floor(random(seed ^ 8129)() * palettes.length) : settings.biome];
   const time: Sway = { value: 0 };
@@ -55,8 +64,8 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   scene.fog = new THREE.FogExp2(0x89aaa1, .0058);
   const hemi = new THREE.HemisphereLight(0xfff6cf, 0x536b5e, 1.9);
   const sun = new THREE.DirectionalLight(0xffe3ae, 2.2);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+  sun.castShadow = Q.shadow > 0;
+  if (Q.shadow) sun.shadow.mapSize.set(Q.shadow, Q.shadow);
   const sc = sun.shadow.camera;
   sc.left = sc.bottom = -38; sc.right = sc.top = 38; sc.near = 1; sc.far = 220;
   sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.04;
@@ -65,19 +74,25 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
 
   // ── 地形 ──
   const span = ground.limitRadius + 3 * S;
-  const seg = mobile ? 170 : 230;
+  const seg = Q.seg;
   const geo = keep(new THREE.PlaneGeometry(span * 2, span * 2, seg, seg));
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const rgb: number[] = [];
   const shade = new THREE.Color(), soilC = new THREE.Color(soil), grassC = new THREE.Color(grass);
+  const rockC = new THREE.Color(0x7f8178), gravelC = new THREE.Color(0x8d8a72);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     const uh = ground.unitHeight(x / S, z / S);
-    pos.setY(i, uh * V);
+    pos.setY(i, ground.heightAt(x, z));
     const ripple = Math.sin(x * .09 + z * .06) * Math.cos(z * .11) + rng() * .28;
     if (uh < .31) shade.set(uh < -.3 ? 0x4b796a : 0xa9ab76);
     else shade.copy(soilC).lerp(grassC, THREE.MathUtils.clamp(.32 + ripple * .23 + (uh - 1) * .063, 0, 1));
+    // 崖の岩肌と、川底・川岸の砂利。
+    const cliff = ground.cliffAt(x, z);
+    if (cliff > 0) shade.lerp(rockC.clone().multiplyScalar(.86 + ripple * .1), Math.min(1, cliff * 1.4));
+    const rd = ground.riverDistance(x, z);
+    if (rd < RIVER_WIDTH * 1.4) shade.lerp(gravelC, 1 - THREE.MathUtils.smoothstep(rd, RIVER_WIDTH * .5, RIVER_WIDTH * 1.4));
     rgb.push(shade.r, shade.g, shade.b);
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(rgb, 3));
@@ -101,6 +116,39 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   water.rotation.x = -Math.PI / 2;
   water.renderOrder = 2;
   scene.add(water);
+
+  // ── 川（流れる水面） ──
+  if (ground.river.length > 1) {
+    const pts = ground.river, positions: number[] = [], along: number[] = [], index: number[] = [];
+    let dist = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      const nx = -dz / l, nz = dx / l, w = RIVER_WIDTH * .82;
+      if (i) dist += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      const y = Math.max(-.05, ground.baseHeightAt(pts[i].x, pts[i].z) - .28);
+      positions.push(pts[i].x + nx * w, y, pts[i].z + nz * w, pts[i].x - nx * w, y, pts[i].z - nz * w);
+      along.push(dist, dist);
+      if (i) { const k = i * 2; index.push(k - 2, k - 1, k, k - 1, k + 1, k); }
+    }
+    const rg = keep(new THREE.BufferGeometry());
+    rg.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    rg.setAttribute('along', new THREE.Float32BufferAttribute(along, 1));
+    rg.setIndex(index); rg.computeVertexNormals();
+    const riverMat = keep(new THREE.MeshStandardMaterial({ color: 0x2b7f73, roughness: .15, transparent: true, opacity: .82, side: THREE.DoubleSide }));
+    riverMat.onBeforeCompile = (shader) => {
+      shader.uniforms.waveTime = time;
+      shader.vertexShader = 'attribute float along; varying float vAlong; varying vec3 rPos;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlong = along; rPos = position;');
+      shader.fragmentShader = 'uniform float waveTime; varying float vAlong; varying vec3 rPos;\n' + shader.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        float fa = sin(vAlong * .9 - waveTime * 4.2 + rPos.x * .3);
+        float fb = sin(vAlong * 1.7 - waveTime * 5.6 - rPos.z * .4);
+        normal = normalize(normal + vec3(fa * .12, 0., fb * .12));`).replace('#include <color_fragment>', `#include <color_fragment>
+        diffuseColor.rgb += vec3(.25) * pow(max(0., sin(vAlong * 1.3 - waveTime * 5. + rPos.x)), 12.);`);
+    };
+    const riverMesh = new THREE.Mesh(rg, riverMat);
+    riverMesh.renderOrder = 3;
+    scene.add(riverMesh);
+  }
 
   // ── 遠くの島（霧に溶けない遠景。色は空に合わせて毎フレーム変える） ──
   const farMat = keep(new THREE.MeshBasicMaterial({ color: 0x6d8a86, fog: false }));
@@ -131,7 +179,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   scene.add(rockMesh);
 
   // ── 草・葦・花 ──
-  const tuftCount = mobile ? 2600 : 6500;
+  const tuftCount = Q.tufts;
   const tuftMat = keep(new THREE.MeshStandardMaterial({ roughness: .9 }));
   swaying(tuftMat, time, .16);
   const tuftGeo = keep(new THREE.ConeGeometry(.09, 1, 4)); tuftGeo.translate(0, .5, 0);
@@ -146,9 +194,9 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
     const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * lim;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
     const uh = ground.unitHeight(x / S, z / S);
-    if (uh < .05) continue;
-    const reed = uh < .31;
-    const y = uh * V, tint = rng();
+    if (uh < .05 || ground.cliffAt(x, z) > .2 || ground.riverDistance(x, z) < RIVER_WIDTH * .7) continue;
+    const reed = uh < .31 || ground.riverDistance(x, z) < RIVER_WIDTH * 1.6;
+    const y = ground.heightAt(x, z), tint = rng();
     for (let k = 0; k < 3 && n < tuftCount; k++) {
       const ox = (rng() - .5) * .5, oz = (rng() - .5) * .5;
       const h = reed ? .9 + rng() * .9 : .28 + rng() * .45;
@@ -192,7 +240,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
       const hash = Math.sin((t.id + 1) * 12.9898 + g * 78.233) * 43758.5453, u = hash - Math.floor(hash);
       const ga = g === 0 ? 0 : u * Math.PI * 2 + g * 2.1, gr = g === 0 ? 0 : 3.4 + ((u * 7.13) % 1) * 4.2;
       const x = t.x * S + Math.cos(ga) * gr, z = t.z * S + Math.sin(ga) * gr, y = ground.heightAt(x, z);
-      if (g > 0 && (y < .4 || Math.hypot(x, z) > ground.shoreRadius - 2)) continue;
+      if (g > 0 && (y < .4 || Math.hypot(x, z) > ground.shoreRadius - 2 || ground.cliffAt(x, z) > .15 || ground.waterAt(x, z) !== null)) continue;
       const h = t.height * TREE * (.18 + .82 * t.growth) * (g === 0 ? 1 : .7 + ((u * 3.7) % 1) * .35);
       const key = t.id * GROVE + g;
       const fall = t.dead === undefined ? 0 : THREE.MathUtils.smoothstep(state.elapsed - t.dead, SNAG_TIME * .78, SNAG_TIME);

@@ -11,6 +11,7 @@ import { ColliderWorld } from '../e118/world/colliders';
 import { PlayerController, TUNING } from '../e118/player/controller';
 import { ThirdPersonCamera, CAMERA_TUNING } from '../e118/core/camera';
 import { input, initKeyboardMouse, initTouch, bindButton } from '../e118/core/input';
+import { INPUT_CONFIG } from '../e118/core/inputConfig';
 import { adventureGround, findSpawn, type AdventureGround } from './ground';
 import { adventureWorld, QUALITY, type AdventureWorld, type Quality } from './world-view';
 import { creaturesLayer } from './creatures-layer';
@@ -18,6 +19,10 @@ import { HumanVisual, PLAYER_HEIGHT } from './player-visual';
 import { Stamina } from './stamina';
 import { Climber } from './climbing';
 import { minimap } from './minimap';
+import { combat } from './combat';
+import type { Kit } from './kit';
+import type { Remains } from './remains';
+import { itemName } from './items';
 import { HORIZONTAL as S, toUnits } from './scale';
 
 export type PlayerSave = { x: number; y: number; z: number; facing: number; yaw: number };
@@ -26,10 +31,12 @@ export type PlayerSave = { x: number; y: number; z: number; facing: number; yaw:
 TUNING.height = PLAYER_HEIGHT + .05;
 Object.assign(CAMERA_TUNING, { distance: 5.6, pivotHeight: 1.55, lookAbove: .55, maxPitch: 1.2 });
 const SWIM_SPEED = TUNING.swim;
+// 攻撃：キーボード F / Q、ゲームパッド Y（左のボタン）・ZR。ELEMENT 118 の入力設定の割り当てだけを変える。
+Object.assign(INPUT_CONFIG.keyboard, { Break: ['KeyF', 'KeyQ'], Form: [], Scan: ['KeyR'] });
 
 let inputReady = false;
 
-export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; stickKnob: HTMLElement; jump: HTMLElement; map: HTMLElement; stamina: HTMLElement }) {
+export function adventureMode(host: HTMLElement, kit: Kit, say: (text: string) => void, ui: { stickBase: HTMLElement; stickKnob: HTMLElement; jump: HTMLElement; attack: HTMLElement; action: HTMLElement; map: HTMLElement; stamina: HTMLElement }) {
   const mobile = matchMedia('(pointer: coarse)').matches;
   let quality: Quality = mobile ? 'mid' : 'high';
   const renderer = new THREE.WebGLRenderer({ antialias: !mobile, powerPreference: 'high-performance' });
@@ -45,6 +52,7 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
   let ground: AdventureGround | undefined;
   let layer: ReturnType<typeof creaturesLayer> | undefined;
   let climber: Climber | undefined;
+  let fight: ReturnType<typeof combat> | undefined;
   const visual = new HumanVisual();
   const stamina = new Stamina();
   const map = minimap(ui.map);
@@ -72,6 +80,8 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
     initKeyboardMouse(renderer.domElement);
     initTouch(host, ui.stickBase, ui.stickKnob);
     bindButton(ui.jump, () => (input.jump = true));
+    bindButton(ui.attack, () => (input.breakForm = true));
+    bindButton(ui.action, () => (input.action = true));
   }
 
   /** 世界を組み立てる。saved があればその位置から、なければ島の中ほどから始める。 */
@@ -87,6 +97,8 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
     world = adventureWorld(scene, land, settings, seed, ground, colliders, quality);
     layer = creaturesLayer(scene, ground, colliders, QUALITY[quality].range, QUALITY[quality].creatureShadow);
     climber = new Climber(ground);
+    fight = combat(scene, kit, ground, say);
+    remainsShown = '';
     scene.add(visual.root);
     player = new PlayerController(visual, colliders);
     cam = new ThirdPersonCamera(camera, colliders);
@@ -118,9 +130,33 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
   }
 
   let slow = 0, frames = 0, mapAt = 0;
-  const head = new THREE.Vector3();
-  function frame(dt: number, state: State, env: Environment | undefined, light: number, nowSec: number) {
-    if (!player || !cam || !world || !layer || !ground || !climber) return;
+  let remainsShown = '';
+  const head = new THREE.Vector3(), aim = new THREE.Vector3();
+
+  /** 近くで拾える・採れるもの（亡きがら・茂み）。 */
+  function nearby(state: State, remains: Remains[]) {
+    if (!player) return undefined;
+    const p = player.pos;
+    const bones = remains.find((r) => r.drops.length && Math.hypot(r.x * S - p.x, r.z * S - p.z) < 2.4);
+    if (bones) return { label: '拾う', run: () => {
+      const names = new Map<string, number>();
+      for (const id of bones.drops) { kit.add(id); names.set(itemName(id), (names.get(itemName(id)) ?? 0) + 1); }
+      bones.drops = [];
+      say(`亡きがらから ${[...names].map(([n, k]) => k > 1 ? `${n}×${k}` : n).join('・')} を拾った`);
+    } };
+    const bush = state.food.find((f) => !f.water && f.amount > .15 && Math.hypot(f.x * S - p.x, f.z * S - p.z) < 2.2);
+    if (bush) return { label: '採る', run: () => {
+      // 茂みは生き物の食べ物でもある。採ると、そのぶん実りが減る。
+      bush.amount = Math.max(0, bush.amount - .25);
+      kit.add('mta_plant_fiber');
+      say('植物の繊維を手に入れた（茂みの実りが少し減った）');
+    } };
+    return undefined;
+  }
+
+  function frame(dt: number, state: State, env: Environment | undefined, light: number, nowSec: number, remains: Remains[], paused = false) {
+    if (!player || !cam || !world || !layer || !ground || !climber || !fight) return;
+    if (paused) { input.moveX = input.moveY = input.lookX = input.lookY = 0; input.jump = input.breakForm = input.actionR = input.action = false; }
     cam.addLook(input.lookX, input.lookY);
     const { forward, right } = cam.basis();
     // へとへとのときは走れず、ゆっくりしか泳げない。
@@ -142,6 +178,20 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
         : moving && player.horizontalSpeed > TUNING.walk + .4 ? 'run' : 'rest';
       stamina.update(dt, effort, player.onGround || player.state === 'Swim' && !moving);
     }
+    // 攻撃・拾う・装備の切り替え
+    const targets = world.targets();
+    if ((input.breakForm || input.actionR) && !climber.active) {
+      camera.getWorldDirection(aim);
+      fight.attack(state, player.pos, player.facing, aim, targets);
+    }
+    const near = climber.active ? undefined : nearby(state, remains);
+    ui.action.hidden = !near;
+    if (near) { if (ui.action.textContent !== near.label) ui.action.textContent = near.label; if (input.action) near.run(); }
+    if (input.toolNext || input.toolPrev) kit.cycle(input.toolNext ? 1 : -1);
+    ui.attack.textContent = kit.bowOn ? '射る' : '攻撃';
+    fight.update(dt, state, player.pos, player.facing, targets);
+    const stamp = remains.map((r) => r.drops.length ? `${r.x.toFixed(2)},${r.z.toFixed(2)}` : '').join('|');
+    if (stamp !== remainsShown) { remainsShown = stamp; world.drawRemains(remains.filter((r) => r.drops.length).map((r) => ({ x: r.x * S, z: r.z * S, size: r.size }))); }
     // 海の先へは行けない（外周で押し戻す）。
     const d = Math.hypot(player.pos.x, player.pos.z);
     if (d > ground.limitRadius) { player.pos.x *= ground.limitRadius / d; player.pos.z *= ground.limitRadius / d; }
@@ -187,12 +237,24 @@ export function adventureMode(host: HTMLElement, ui: { stickBase: HTMLElement; s
       return player && ground ? {
         x: player.pos.x, y: player.pos.y, z: player.pos.z, ground: ground.heightAt(player.pos.x, player.pos.z), state: player.state,
         penetration: player.penetration, climbing: climber?.active ?? false, stamina: stamina.value, exhausted: stamina.exhausted,
-        river: ground.river.length, spawn: ground.spawn, quality,
+        river: ground.river.length, spawn: ground.spawn, quality, swinging: fight?.swinging ?? false,
       } : undefined;
     },
     /** テスト用：主人公を置く・崖を探す。 */
     test: {
-      teleport(x: number, z: number) { player?.teleport(x, z); },
+      teleport(x: number, z: number) { if (climber) climber.active = false; player?.teleport(x, z); },
+      /** いちばん近い木・岩・鉱石の手前に立って、それを向く。 */
+      faceNearest(kind: 'tree' | 'rock' | 'ore') {
+        if (!player || !world || !cam) return undefined;
+        const p = player.pos;
+        const t = world.targets().filter((x) => x.kind === kind).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z))[0];
+        if (!t) return undefined;
+        if (climber) climber.active = false;
+        const a = Math.atan2(p.x - t.x, p.z - t.z) || 0;
+        player.teleport(t.x + Math.sin(a) * (t.r + .7), t.z + Math.cos(a) * (t.r + .7));
+        player.facing = a + Math.PI; cam.setView(a);
+        return { kind, x: t.x, z: t.z };
+      },
       face(yaw: number) { cam?.setView(yaw); if (player) player.facing = yaw + Math.PI; },
       findCliff() {
         if (!ground) return undefined;

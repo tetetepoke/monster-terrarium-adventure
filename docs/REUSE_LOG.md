@@ -36,6 +36,22 @@
 ストーリー・元素キャラクター・カーボンのモデル・BOND/BREAK は持ち込んでいない。
 主人公の大きさに合わせた `TUNING.height` と `CAMERA_TUNING` の値は、元のファイルを変えずに `src/adventure/adventure-mode.ts` で上書きしている。
 
+## 2026-12-03 Phase 3（戦闘とクラフト）
+
+### ELEMENT 118（tetetepoke/element118 `fd9decf`）→ `src/e118/` に追加
+
+| ファイル | 役割 |
+| --- | --- |
+| ch1/game/craft.ts | 自由製作：部品（攻撃部分・柄・結ぶもの）の形と材質から性能を計算、武器の3Dモデル、耐久と摩耗 |
+| ch1/game/materials.ts | 素材と持ち物の型・登録表（この作品の素材は `src/adventure/items.ts` で実行時に追加登録） |
+| gameplay/weaponTypes.ts | 武器の種類（剣・短剣・槍・斧・ハンマー・棍棒）と、部品に使える素材の判定 |
+| core/chapterPresentation.ts | craft.ts が参照する定数 |
+| ch1/itemViewer.ts | アイテムの3Dプレビュー・サムネイル |
+
+インベントリ画面（gameplay/inventory.ts）は元素・カーボン向けの表示が多いため持ち込まず、`src/adventure/pouch.ts` で作り直した。
+弓・矢・盾は ELEMENT 118 の製作にないため `src/adventure/items.ts`・`kit.ts` で定義した。
+攻撃キーの割り当て（F・Q、ゲームパッドのY・ZR）は、元のファイルを変えずに `INPUT_CONFIG` の値を実行時に上書きしている。
+
 ## 元の作品が更新されたとき
 1. 元のリポジトリで差分を確認する。
 2. 必要なファイルだけコピーし直し、この表のコミット番号を更新する。

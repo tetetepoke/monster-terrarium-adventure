@@ -1,0 +1,127 @@
+// ポーチ（持ち物・装備・ものづくり）の画面。
+// 武器は「種類を選ぶ → 攻撃部分・柄・結ぶものを選ぶ」と、ELEMENT 118 の計算で性能が決まり、
+// 完成品を3Dで回して確かめられる（3D表示も ELEMENT 118 のアイテムビューアをそのまま使う）。
+import { WEAPONS, eligiblePart, type WeaponKind, type PartSlot } from '../e118/gameplay/weaponTypes';
+import { partsNeeded, toolMesh, type ToolDesign } from '../e118/ch1/game/craft';
+import { mountPreview, thumbnail, unmount, equipmentThumbnail, zoomPreview } from '../e118/ch1/itemViewer';
+import { ITEM_IDS, RECIPES, eraNames, itemName, itemNote, bowMesh, shieldMesh, arrowMesh, type Era } from './items';
+import { previewTool, type Kit } from './kit';
+
+const slotNames: Record<PartSlot, string> = { head: '攻撃部分', handle: '柄', binding: '結ぶもの' };
+const statNames = { cut: '切る', impact: '叩く', pierce: '突く' } as const;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+export function pouch(root: HTMLElement, kit: Kit, say: (t: string) => void) {
+  let tab: 'items' | 'craft' = 'items';
+  let kind: WeaponKind = 'axe';
+  let design: ToolDesign = { kind, head: null, handle: null, binding: null };
+  let era: Era = 'stone';
+  let open = false;
+
+  function show(e: Era) { era = e; open = true; root.hidden = false; render(); }
+  function hide() { open = false; root.hidden = true; unmount(); }
+
+  function owned(slot: PartSlot) {
+    return ITEM_IDS.filter((id) => kit.count(id) > 0 && eligiblePart(slot, id, kind));
+  }
+  function autofill() {
+    for (const slot of ['head', 'handle', 'binding'] as PartSlot[]) {
+      const list = owned(slot);
+      if (!design[slot] || !list.includes(design[slot]!)) design[slot] = list[0] ?? null;
+    }
+  }
+  function enough(d: ToolDesign) { return Object.entries(partsNeeded(d)).every(([id, n]) => kit.count(id) >= n); }
+
+  function render() {
+    if (!open) return;
+    design.kind = kind;
+    autofill();
+    const wName = kit.bowOn ? '弓' : kit.weapon?.name ?? '素手';
+    root.innerHTML = `<div class="pouch-panel" role="dialog" aria-label="ポーチ">
+      <header><h2>ポーチ</h2><span class="pouch-equip">装備：${esc(wName)}${kit.shieldOn && kit.shield && !kit.bowOn ? '＋盾' : ''}</span><button type="button" data-close>とじる</button></header>
+      <nav><button type="button" data-tab="items" aria-pressed="${tab === 'items'}">持ち物</button><button type="button" data-tab="craft" aria-pressed="${tab === 'craft'}">つくる</button></nav>
+      <div class="pouch-body">${tab === 'items' ? itemsView() : craftView()}</div>
+      <footer>文明の段階：${eraNames[era]}　石・木・骨・牙・角の道具はいつでも作れます。金属の道具は、この世界の人類が金属を扱えるようになると作れるようになります（まだ先）。</footer></div>`;
+    root.querySelector<HTMLButtonElement>('[data-close]')!.onclick = hide;
+    root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab as typeof tab; render(); }));
+    if (tab === 'items') wireItems(); else wireCraft();
+  }
+
+  function itemsView() {
+    const mats = ITEM_IDS.filter((id) => kit.count(id) > 0);
+    const gear: string[] = [];
+    kit.tools.forEach((t, i) => gear.push(`<li><span class="thumb" data-tool="${i}"></span><div><b>${esc(t.name)}</b><small>攻撃力 ${t.stats.attack}・耐久 ${t.uses}/${t.stats.durability}・${statNames[t.design.kind ? WEAPONS[t.design.kind].stat : 'impact']}</small></div>
+      <button type="button" data-equip="${i}">${kit.equipped === i && !kit.bowOn ? '外す' : '装備'}</button></li>`));
+    if (kit.bow) gear.push(`<li><span class="thumb" data-gear="bow"></span><div><b>弓</b><small>矢 ${kit.arrows}本（羽つき ${kit.feathered}）・耐久 ${kit.bow.uses}</small></div><button type="button" data-bow>${kit.bowOn ? 'しまう' : '構える'}</button></li>`);
+    if (kit.shield) gear.push(`<li><span class="thumb" data-gear="shield"></span><div><b>盾</b><small>防御 ${kit.shield.defense}・耐久 ${kit.shield.uses}/${kit.shield.max}（生き物との戦いで使う）</small></div><button type="button" data-shield>${kit.shieldOn ? '外す' : '装備'}</button></li>`);
+    return `<section><h3>装備</h3>${gear.length ? `<ul class="pouch-gear">${gear.join('')}</ul>` : '<p class="note">まだ道具がありません。「つくる」で武器を組み立てられます。</p>'}</section>
+      <section><h3>素材</h3>${mats.length ? `<div class="pouch-grid">${mats.map((id) => `<button type="button" class="cell" data-item="${id}"><span class="thumb"></span><b>${esc(itemName(id))}</b><small>×${kit.count(id)}</small></button>`).join('')}</div><p class="pouch-note" id="pouchNote"></p>` :
+      '<p class="note">素材がありません。攻撃ボタンで木を叩くと木の枝、岩を叩くと石が取れます。茂みや骨はアクションボタンで拾えます。</p>'}</section>`;
+  }
+  function wireItems() {
+    root.querySelectorAll<HTMLElement>('[data-item]').forEach((b) => {
+      const id = b.dataset.item!;
+      void thumbnail({ kind: 'item', id }, 96).then((url) => { if (url && b.isConnected) b.querySelector('.thumb')!.innerHTML = `<img src="${url}" alt="">`; });
+      b.onclick = () => { root.querySelector('#pouchNote')!.textContent = `${itemName(id)}：${itemNote(id)}`; };
+    });
+    root.querySelectorAll<HTMLElement>('[data-tool]').forEach((el) => {
+      const t = kit.tools[Number(el.dataset.tool)];
+      if (t) void equipmentThumbnail(JSON.stringify(t.design), () => toolMesh(t.design)).then((url) => { if (url && el.isConnected) el.innerHTML = `<img src="${url}" alt="">`; });
+    });
+    root.querySelectorAll<HTMLElement>('[data-gear]').forEach((el) => {
+      const g = el.dataset.gear!;
+      void equipmentThumbnail(g + (kit.shield?.boned ? 'b' : ''), () => g === 'bow' ? bowMesh() : shieldMesh(kit.shield?.boned)).then((url) => { if (url && el.isConnected) el.innerHTML = `<img src="${url}" alt="">`; });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-equip]').forEach((b) => (b.onclick = () => {
+      const i = Number(b.dataset.equip);
+      kit.equip(kit.equipped === i && !kit.bowOn ? null : i); render();
+    }));
+    const bow = root.querySelector<HTMLButtonElement>('[data-bow]');
+    if (bow) bow.onclick = () => { kit.bowOn = !kit.bowOn; if (kit.bowOn) kit.equipped = null; kit.onChange(); render(); };
+    const shield = root.querySelector<HTMLButtonElement>('[data-shield]');
+    if (shield) shield.onclick = () => { kit.shieldOn = !kit.shieldOn; kit.onChange(); render(); };
+  }
+
+  function craftView() {
+    const tool = previewTool(design);
+    const ready = !!tool && enough(design);
+    const slots = (['head', 'handle', 'binding'] as PartSlot[]).map((slot) => {
+      const list = owned(slot);
+      return `<label>${slotNames[slot]}<select data-slot="${slot}">${list.length ? list.map((id) => `<option value="${id}" ${design[slot] === id ? 'selected' : ''}>${esc(itemName(id))}（${kit.count(id)}）</option>`).join('') : '<option value="">使える素材がない</option>'}</select></label>`;
+    }).join('');
+    const stats = tool ? `<dl><dt>攻撃力</dt><dd>${tool.stats.attack}</dd><dt>耐久</dt><dd>${tool.stats.durability}</dd><dt>重さ</dt><dd>${tool.stats.weight} kg</dd><dt>得意</dt><dd>${statNames[WEAPONS[kind].stat]}</dd></dl>
+      <p class="note">${kind === 'axe' ? '木を切ると枝が確実に取れる。' : kind === 'hammer' || kind === 'club' ? '叩く力が強いと鉱石を割れる。' : kind === 'spear' ? '長く、遠くまで届く。' : '取り回しやすい。'}いちばん傷みやすいのは「${slotNames[tool.stats.limitingPart]}」。</p>` :
+      '<p class="note">この組み合わせでは作れません。必要な部品の素材を集めましょう。</p>';
+    const recipes = RECIPES.map((r) => {
+      const plan = kit.plan(r);
+      const needs = r.needs.map((n) => `<li class="${n.any.some((id) => kit.count(id) >= n.n) ? 'ok' : ''}">${esc(n.label)}</li>`).join('') + (r.optional ? `<li class="opt ${r.optional.any.some((id) => kit.count(id) > 0) ? 'ok' : ''}">${esc(r.optional.label)}</li>` : '');
+      return `<li><span class="thumb" data-recipe="${r.id}"></span><div><b>${esc(r.name)}</b><ul>${needs}</ul></div><button type="button" data-make="${r.id}" ${plan ? '' : 'disabled'}>つくる</button></li>`;
+    }).join('');
+    return `<section class="pouch-forge"><h3>武器を組み立てる</h3>
+      <div class="kinds">${(Object.keys(WEAPONS) as WeaponKind[]).map((k) => `<button type="button" data-kind="${k}" aria-pressed="${k === kind}">${WEAPONS[k].label}</button>`).join('')}</div>
+      <div class="forge-row"><div class="parts"><div class="slots">${slots}</div>${stats}<button type="button" class="make" data-forge ${ready ? '' : 'disabled'}>${esc(WEAPONS[kind].label)}をつくる</button></div>
+      <div class="preview" id="forgePreview" aria-label="完成品の3Dプレビュー（ドラッグで回せます）"></div></div></section>
+      <section><h3>弓・矢・盾</h3><ul class="pouch-recipes">${recipes}</ul></section>`;
+  }
+  function wireCraft() {
+    root.querySelectorAll<HTMLButtonElement>('[data-kind]').forEach((b) => (b.onclick = () => { kind = b.dataset.kind as WeaponKind; design = { kind, head: null, handle: null, binding: null }; render(); }));
+    root.querySelectorAll<HTMLSelectElement>('[data-slot]').forEach((s) => (s.onchange = () => { design[s.dataset.slot as PartSlot] = s.value || null; render(); }));
+    const box = root.querySelector<HTMLElement>('#forgePreview')!;
+    if (previewTool(design)) { mountPreview(box, toolMesh(design)); zoomPreview(-3); } else unmount();
+    root.querySelector<HTMLButtonElement>('[data-forge]')!.onclick = () => {
+      const t = kit.craftWeapon({ ...design });
+      if (t) { say(`${t.name}をつくって装備した（攻撃力 ${t.stats.attack}）`); render(); }
+    };
+    root.querySelectorAll<HTMLElement>('[data-recipe]').forEach((el) => {
+      const id = el.dataset.recipe!;
+      void equipmentThumbnail('recipe-' + id, () => id === 'bow' ? bowMesh() : id === 'shield' ? shieldMesh() : arrowMesh()).then((url) => { if (url && el.isConnected) el.innerHTML = `<img src="${url}" alt="">`; });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-make]').forEach((b) => (b.onclick = () => {
+      const r = RECIPES.find((x) => x.id === b.dataset.make)!;
+      if (kit.craft(r)) { say(`${r.name}をつくった${r.id === 'bow' ? '（構えた状態。攻撃ボタンで矢を射る）' : ''}`); render(); }
+    }));
+  }
+
+  root.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
+  return { show, hide, render, get open() { return open; } };
+}

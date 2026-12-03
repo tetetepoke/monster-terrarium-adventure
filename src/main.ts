@@ -12,6 +12,9 @@ import { input, pollInput, endFrame, getLastDevice } from './e118/core/input';
 import { adventureMode } from './adventure/adventure-mode';
 import { applyPresence } from './adventure/presence';
 import { ADVENTURE_TIME } from './adventure/scale';
+import { Kit, worldEra } from './adventure/kit';
+import { RemainsTracker } from './adventure/remains';
+import { pouch } from './adventure/pouch';
 import { loadSave, writeSave, type AdventureSave, type Mode } from './save';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -38,13 +41,19 @@ let landedBefore = false;
 function notice(text: string, ms = 5200) { eventLine.textContent = text; notifyUntil = Date.now() + ms; }
 
 const terrarium = makeScene(terrariumHost);
-const adventure = adventureMode(adventureHost, { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), map: $('minimap'), stamina: $('stamina') });
+const kit = new Kit();
+const remains = new RemainsTracker();
+const adventure = adventureMode(adventureHost, kit, (t) => notice(t, 3200), { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), attack: $('attack-button'), action: $('action-button'), map: $('minimap'), stamina: $('stamina') });
+const bag = pouch($('pouch'), kit, (t) => notice(t, 3200));
+const pouchButton = $<HTMLButtonElement>('pouch-button');
+pouchButton.addEventListener('click', () => togglePouch());
+function togglePouch() { if (!sim || mode !== 'adventure') return; if (bag.open) bag.hide(); else bag.show(worldEra(sim.state)); }
 const qualityButton = $<HTMLButtonElement>('quality-button');
 const qualityNames = { low: '低', mid: '中', high: '高' } as const;
 
 function snapshot(): AdventureSave | undefined {
   if (!world || !sim) return undefined;
-  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality } };
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list };
 }
 let saving = false;
 async function persist() {
@@ -59,6 +68,8 @@ let builtFrontier = -1;
 let builtMarks: unknown;
 function assemble(save: AdventureSave) {
   world = save;
+  kit.load(save.kit);
+  remains.load(save.remains); remains.reset();
   landedBefore = Boolean(save.player);
   builtFrontier = save.state.frontier ?? 0; builtMarks = save.state.landMarks;
   const land = terrarium.build(save.seed, save.settings, builtFrontier, save.state.landMarks);
@@ -86,7 +97,8 @@ function showMode(next: Mode) {
   document.body.classList.toggle('adventure', adv);
   terrariumHost.hidden = adv; adventureHost.hidden = !adv;
   controls.hidden = !adv;
-  speedButton.hidden = adv; guideButton.hidden = adv;
+  speedButton.hidden = adv; guideButton.hidden = adv; pouchButton.hidden = !adv;
+  if (!adv) bag.hide();
   modeButton.textContent = adv ? '空へ戻る' : '地上へ降りる';
   window.dispatchEvent(new Event('resize'));
   adventure.resize();
@@ -123,6 +135,7 @@ function switchMode() {
       landedBefore = true;
       showMode('adventure');
       notice(target ? `「${terrarium.nameOf(target.id) ?? '生き物'}」のそばに降り立ちました` : '世界に降り立ちました。地上では時間がゆっくり流れます');
+      if (!kit.tools.length && !Object.keys(kit.inv).length) setTimeout(() => notice('攻撃ボタンで木を叩くと木の枝、岩を叩くと石が取れます。素材が集まったら「ポーチ」で武器をつくれます', 7000), 4500);
     } else showMode('terrarium');
     fade.classList.remove('on');
     switching = false;
@@ -194,7 +207,7 @@ async function start() {
   });
 }
 
-let last = 0, accumulator = 0, hudAt = 0;
+let last = 0, accumulator = 0, hudAt = 0, remainsAt = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(.25, (now - (last || now)) / 1000); last = now;
@@ -202,7 +215,8 @@ function frame(now: number) {
   if (document.hidden) { endFrame(); return; }
   if (now - hudAt > 700) { hudAt = now; updateHud(); }
   if (!sim || !world) { terrarium.draw(now, .94); endFrame(); return; }
-  if (input.codex) switchMode();
+  if (input.codex) { bag.hide(); switchMode(); }
+  if (input.menu) togglePouch();
   if (catching) {
     // 閉じていた間の時間を早送りする（テラリウムと同じ、1フレームあたり約25ミリ秒ぶん）。
     const until = performance.now() + 25;
@@ -227,7 +241,8 @@ function frame(now: number) {
     if (budget <= 0) accumulator = 0;
   }
   regrow();
-  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000);
+  if (now - remainsAt > 1000) { remainsAt = now; remains.update(sim.state); }
+  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open);
   else terrarium.draw(now, daylight);
   endFrame();
 }
@@ -253,7 +268,7 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.t
 // テスト用の窓口（?test のときだけ）。
 if (location.search.includes('test')) {
   (window as unknown as { __mta: unknown }).__mta = {
-    get mode() { return mode; }, switchMode, adventure, get state() { return sim?.state; },
+    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, get state() { return sim?.state; },
     async save() { await persist(); },
   };
 }

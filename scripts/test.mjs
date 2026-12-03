@@ -76,6 +76,57 @@ try {
     assert.equal(air.value, 50, '空中や崖では回復しない');
   });
 
+  const { Kit } = await server.ssrLoadModule('/src/adventure/kit.ts');
+  const { RECIPES, ITEM_IDS } = await server.ssrLoadModule('/src/adventure/items.ts');
+  const { dropsOf, RemainsTracker } = await server.ssrLoadModule('/src/adventure/remains.ts');
+  const { WEAPONS, eligiblePart } = await server.ssrLoadModule('/src/e118/gameplay/weaponTypes.ts');
+
+  await test('武器づくり：この世界の素材で、ELEMENT 118 の計算どおり武器が作れる', () => {
+    const kit = new Kit();
+    kit.add('mta_flint', 2); kit.add('mta_branch', 2); kit.add('mta_plant_fiber', 1); kit.add('mta_rock', 1);
+    const axe = kit.craftWeapon({ kind: 'axe', head: 'mta_flint', handle: 'mta_branch', binding: 'mta_plant_fiber' });
+    assert.ok(axe && axe.stats.attack > 0 && axe.stats.durability > 0, '石斧ができる');
+    assert.equal(kit.count('mta_flint'), 1); assert.equal(kit.count('mta_plant_fiber'), 0);
+    assert.equal(kit.weapon, axe, 'できた武器を装備する');
+    assert.equal(kit.craftWeapon({ kind: 'hammer', head: 'mta_rock', handle: 'mta_branch', binding: 'mta_plant_fiber' }), null, '結ぶものが足りなければ作れない');
+    // 素材ごとに使える部品が決まる
+    assert.ok(eligiblePart('handle', 'mta_branch', 'spear') && !eligiblePart('handle', 'mta_fang', 'spear'));
+    assert.ok(eligiblePart('head', 'mta_fang', 'spear') && eligiblePart('head', 'mta_rock', 'hammer') && !eligiblePart('head', 'mta_rock', 'spear'));
+    // どの種類の武器も、どれかの素材の組み合わせで作れる
+    for (const kind of Object.keys(WEAPONS)) {
+      const head = ITEM_IDS.find((id) => eligiblePart('head', id, kind)), handle = ITEM_IDS.find((id) => eligiblePart('handle', id, kind));
+      assert.ok(head && handle, `${kind} の素材がある`);
+    }
+  });
+
+  await test('弓・矢・盾：材料がそろうと作れて、矢は射ると減る', () => {
+    const kit = new Kit();
+    const [bow, arrows, shield] = RECIPES;
+    assert.equal(kit.plan(bow), null);
+    kit.add('mta_branch', 4); kit.add('mta_plant_fiber', 2); kit.add('mta_flint', 1); kit.add('mta_feather', 1); kit.add('mta_hide', 1);
+    assert.ok(kit.craft(bow) && kit.bow && kit.bowOn);
+    assert.ok(kit.craft(arrows)); assert.equal(kit.arrows, 5); assert.equal(kit.feathered, 5);
+    assert.ok(kit.craft(shield) && kit.shield.defense > 0);
+    assert.equal(kit.takeArrow(), true); assert.equal(kit.arrows, 4);
+    const saved = JSON.parse(JSON.stringify(kit.save()));
+    const again = new Kit(); again.load(saved);
+    assert.equal(again.arrows, 4); assert.ok(again.bow && again.shield);
+  });
+
+  await test('亡きがら：死んだ生き物の体に合った素材が残る', () => {
+    const base = { size: 1, fins: false, legs: 4, horns: 0, fur: 0, wings: 0, diet: 'plant', aggression: 0, form: undefined };
+    assert.ok(dropsOf({ ...base, diet: 'meat' }).drops.includes('mta_fang'));
+    assert.ok(dropsOf({ ...base, horns: .9 }).drops.includes('mta_horn'));
+    assert.ok(dropsOf({ ...base, fur: .9 }).drops.includes('mta_hide'));
+    assert.ok(dropsOf({ ...base, wings: .9, legs: 2 }).drops.includes('mta_feather'));
+    const seed = 3, settings = preset(0, seed), sim = ecosystem(seed, terrain(seed, settings), settings);
+    const tracker = new RemainsTracker();
+    tracker.update(sim.state);
+    const gone = sim.state.creatures.pop();
+    assert.ok(tracker.update(sim.state), '一覧から消えた個体の亡きがらができる');
+    assert.ok(Math.abs(tracker.list[0].x - gone.x) < 1e-9 && tracker.list[0].drops.includes('mta_bone'));
+  });
+
   await test('主人公が近づくと草食の生き物が逃げる（生態系のコードは変えずに）', () => {
     const seed = 99, settings = preset(0, seed);
     const land = terrain(seed, settings);

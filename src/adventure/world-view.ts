@@ -35,6 +35,9 @@ const palettes = [
 ];
 
 type Sway = { value: number };
+/** 叩いたり拾ったりできるもの（地上の座標、m）。 */
+export type Target = { key: string; kind: 'tree' | 'rock' | 'ore'; x: number; z: number; y: number; r: number; top: number; ore?: 'copper' | 'iron' };
+export type RemainsView = { x: number; z: number; size: number };
 function swaying(mat: THREE.MeshStandardMaterial, time: Sway, amount: number) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.swayTime = time;
@@ -166,6 +169,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
 
   // ── 岩（地形の特徴から。テラリウムの生き物もよける障害物） ──
   const rocks = land.features.filter((f) => f.type === 'rock');
+  const rockTargets: Target[] = [];
   const rockMesh = new THREE.InstancedMesh(keep(new THREE.DodecahedronGeometry(1, 0)), keep(new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true })), Math.max(1, rocks.length));
   rocks.forEach((f, i) => {
     const x = f.x * S, z = f.z * S, y = ground.heightAt(x, z);
@@ -174,9 +178,61 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
     rockMesh.setMatrixAt(i, dummy.matrix);
     rockMesh.setColorAt(i, new THREE.Color(0x748279).lerp(new THREE.Color(0xadb296), f.tint * .62));
     colliders.add({ id: `rock${i}`, kind: 'cyl', x, z, r: r * .82, bottom: y - 2, top: y + h * 1.05, tags: ['rock'] });
+    rockTargets.push({ key: `rock${i}`, kind: 'rock', x, z, y, r: r * .82, top: y + h });
   });
   rockMesh.castShadow = rockMesh.receiveShadow = true;
   scene.add(rockMesh);
+
+  // ── 鉱石の露頭（崖のふもとや丘に。銅は緑、鉄は赤茶） ──
+  const oreTargets: Target[] = [];
+  for (let tries = 0; tries < 4000 && oreTargets.length < 12; tries++) {
+    const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * ground.shoreRadius * .9;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (ground.waterAt(x, z) !== null || ground.cliffAt(x, z) > .05 || ground.riverDistance(x, z) < 8) continue;
+    const nearCliff = [0, 1, 2, 3, 4, 5].some((k) => ground.cliffAt(x + Math.sin(k) * 5, z + Math.cos(k) * 5) > .4);
+    if (!nearCliff && ground.baseHeightAt(x, z) < 6) continue;
+    if (oreTargets.some((o) => Math.hypot(o.x - x, o.z - z) < 25)) continue;
+    const y = ground.heightAt(x, z), size = 1 + rng() * .5;
+    oreTargets.push({ key: `ore${oreTargets.length}`, kind: 'ore', x, z, y, r: size, top: y + size * 1.1, ore: rng() < .55 ? 'copper' : 'iron' });
+  }
+  const oreMesh = new THREE.InstancedMesh(keep(new THREE.DodecahedronGeometry(1, 0)), keep(new THREE.MeshStandardMaterial({ roughness: .75, flatShading: true })), Math.max(1, oreTargets.length * 3));
+  const veinMesh = new THREE.InstancedMesh(keep(new THREE.OctahedronGeometry(1, 0)), keep(new THREE.MeshStandardMaterial({ roughness: .3, metalness: .5, flatShading: true })), Math.max(1, oreTargets.length * 5));
+  let on = 0, vn = 0;
+  for (const o of oreTargets) {
+    for (let k = 0; k < 3; k++) {
+      dummy.position.set(o.x + (k - 1) * o.r * .5, o.y + o.r * (.35 - Math.abs(k - 1) * .15), o.z + Math.sin(k * 2.1) * o.r * .3);
+      dummy.scale.set(o.r * (k === 1 ? 1 : .7), o.r * (k === 1 ? .95 : .6), o.r * .8); dummy.rotation.set(k, k * 1.7, 0); dummy.updateMatrix();
+      oreMesh.setMatrixAt(on, dummy.matrix); oreMesh.setColorAt(on++, new THREE.Color(0x6f706a));
+    }
+    for (let k = 0; k < 5; k++) {
+      const a = k * 1.26;
+      dummy.position.set(o.x + Math.cos(a) * o.r * .6, o.y + o.r * (.4 + (k % 2) * .35), o.z + Math.sin(a) * o.r * .55);
+      dummy.scale.setScalar(.12 + (k % 3) * .05); dummy.rotation.set(k, a, 0); dummy.updateMatrix();
+      veinMesh.setMatrixAt(vn, dummy.matrix); veinMesh.setColorAt(vn++, new THREE.Color(o.ore === 'copper' ? 0x4fb08a : 0xb0553a));
+    }
+    colliders.add({ id: o.key, kind: 'cyl', x: o.x, z: o.z, r: o.r * 1.05, bottom: o.y - 1, top: o.top, tags: ['ore'] });
+  }
+  oreMesh.count = on; veinMesh.count = vn;
+  oreMesh.castShadow = oreMesh.receiveShadow = veinMesh.castShadow = true;
+  scene.add(oreMesh, veinMesh);
+
+  // ── 生き物の亡きがら（骨）。自然に死んだ生き物が残し、素材になる ──
+  const boneMat = keep(new THREE.MeshStandardMaterial({ color: 0xe6dcc4, roughness: .8 }));
+  const boneMesh = new THREE.InstancedMesh(keep(new THREE.CapsuleGeometry(.05, .5, 3, 6)), boneMat, 240);
+  boneMesh.count = 0; boneMesh.castShadow = true; scene.add(boneMesh);
+  function drawRemains(list: RemainsView[]) {
+    let k = 0;
+    for (const r of list) {
+      const y = ground.heightAt(r.x, r.z);
+      for (let j = 0; j < 6 && k < boneMesh.instanceMatrix.count; j++) {
+        const a = j * 1.9 + r.x;
+        dummy.position.set(r.x + Math.cos(a) * .25 * r.size, y + .06, r.z + Math.sin(a) * .25 * r.size);
+        dummy.scale.set(r.size, r.size * (.5 + (j % 3) * .25), r.size); dummy.rotation.set(Math.PI / 2, 0, a); dummy.updateMatrix();
+        boneMesh.setMatrixAt(k++, dummy.matrix);
+      }
+    }
+    boneMesh.count = k; boneMesh.instanceMatrix.needsUpdate = true;
+  }
 
   // ── 草・葦・花 ──
   const tuftCount = Q.tufts;
@@ -228,6 +284,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   const snag = new THREE.Color(0x7a6d5c), charred = new THREE.Color(0x2a2522), bark = new THREE.Color(0x6a543a);
   const ochre = new THREE.Color(0xdaa153), scarlet = new THREE.Color(0xb34e30), frost = new THREE.Color(0xe6f4fa);
   let treeStamp = '';
+  const treeTargets: Target[] = [];
   function drawTrees(state: State, env: Environment | undefined) {
     const list = state.trees ?? [];
     const stamp = list.length + ':' + list.reduce((s, t) => s + t.growth + (t.dead ?? 0), 0).toFixed(1) + ':' + (env?.autumn ?? 0).toFixed(2) + (env?.snowCover ?? 0).toFixed(2);
@@ -235,6 +292,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
     treeStamp = stamp;
     let tn = 0, cn = 0, pn = 0;
     const seen = new Set<number>();
+    treeTargets.length = 0;
     for (const t of list.slice(0, Math.floor(treeCap / GROVE))) for (let g = 0; g < GROVE; g++) {
       // 木立：親の木のまわりに、同じ育ち具合・同じ運命の木を数本。位置は木の番号から決まる（毎回同じ）。
       const hash = Math.sin((t.id + 1) * 12.9898 + g * 78.233) * 43758.5453, u = hash - Math.floor(hash);
@@ -258,6 +316,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
         let c = treeColliders.get(key);
         if (!c) { c = colliders.add({ id: `tree${key}`, kind: 'cyl', x, z, r: w * .9, bottom: y - 1, top: y + h, tags: ['tree'], climbable: false }); treeColliders.set(key, c); }
         else { c.r = w * .9; c.top = y + h; c.enabled = true; }
+        treeTargets.push({ key: `tree${key}`, kind: 'tree', x, z, y, r: w * .9, top: y + h });
       }
       if (t.dead !== undefined) continue;
       const tint = g === 0 ? t.tint : (t.tint + u * .3) % 1;
@@ -370,6 +429,9 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   let lastSlow = -Infinity;
   return {
     sun,
+    /** 叩いて素材を取れるもの（木・岩・鉱石）。 */
+    targets() { return [...treeTargets, ...rockTargets, ...oreTargets]; },
+    drawRemains,
     update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3) {
       time.value = nowSec;
       updateSky(light, env, focus);

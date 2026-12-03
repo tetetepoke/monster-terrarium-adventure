@@ -61,6 +61,34 @@ with sync_playwright() as p:
         climb = {'before_y': before['y'], 'during': during['climbing'], 'during_y': during['y'], 'after_y': after['y'], 'after_climbing': after['climbing'], 'stamina': after['stamina']}
     # 川
     river = page.evaluate('''(() => { const d = window.__mta.adventure.debug(); return d.river; })()''')
+    # 採集：岩と木を叩く
+    gather = {}
+    for kind in ['rock', 'tree']:
+        if page.evaluate(f"window.__mta.adventure.test.faceNearest('{kind}')"):
+            time.sleep(.4)
+            for _ in range(6):
+                page.keyboard.press('KeyF'); time.sleep(.7)
+    gather = page.evaluate('({...window.__mta.kit.inv})')
+    page.screenshot(path='shots/8-gather.png')
+    # ポーチで武器をつくる（足りない素材はテスト用に補う）
+    page.evaluate('''(() => { const k = window.__mta.kit; k.add('mta_flint', 2); k.add('mta_branch', 3); k.add('mta_plant_fiber', 3); k.add('mta_feather', 1); })()''')
+    page.keyboard.press('KeyI'); time.sleep(.8)
+    page.click('[data-tab=craft]'); time.sleep(.8)
+    page.screenshot(path='shots/9-forge.png')
+    page.click('[data-forge]'); time.sleep(.5)
+    page.click('[data-make=bow]'); time.sleep(.3)
+    page.click('[data-make=arrows]'); time.sleep(.3)
+    page.click('[data-tab=items]'); time.sleep(1.2)
+    page.screenshot(path='shots/10-items.png')
+    page.click('[data-close]'); time.sleep(.3)
+    crafted = page.evaluate('({tools: window.__mta.kit.tools.map(t => t.name), bow: !!window.__mta.kit.bow, arrows: window.__mta.kit.arrows})')
+    # 弓で射る
+    page.keyboard.press('KeyF'); time.sleep(.6)
+    page.screenshot(path='shots/11-shoot.png')
+    shot = page.evaluate('window.__mta.kit.arrows')
+    page.keyboard.press('KeyZ'); time.sleep(.4)  # 装備を切り替え（弓→斧）
+    page.keyboard.press('KeyF'); time.sleep(.22)
+    page.screenshot(path='shots/12-swing.png')
     # 地図を広げる
     page.click('#minimap'); time.sleep(.6)
     page.screenshot(path='shots/7-map.png')
@@ -80,9 +108,9 @@ with sync_playwright() as p:
     again = page.evaluate('({mode: window.__mta.mode, pop: window.__mta.state?.creatures.length})')
     browser.close()
 
-print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
+print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'gather': gather, 'crafted': crafted, 'arrows_after_shot': shot, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
 dist = ((moved['x'] - start['x']) ** 2 + (moved['z'] - start['z']) ** 2) ** .5
 print('walked', round(dist, 1), 'm; penetration', moved['penetration'])
 print('errors', errors)
-ok = (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
+ok = len(crafted['tools']) >= 1 and crafted['bow'] and shot == crafted['arrows'] - 1 and (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
 sys.exit(0 if ok else 1)

@@ -5,6 +5,8 @@ import { valid as validWorld, migrate as migrateWorld } from './mt/snapshot';
 import type { Settings } from './mt/world';
 import type { State } from './mt/ecosystem';
 import type { PlayerSave } from './adventure/adventure-mode';
+import { validKit, type KitSave } from './adventure/kit';
+import type { Remains } from './adventure/remains';
 
 export const PREFIX = 'mtAdventure.';
 export const SAVE_VERSION = 1;
@@ -17,6 +19,10 @@ export type AdventureSave = {
   mode: Mode;
   /** 遊び方の設定（画質など）。 */
   options?: { quality?: 'low' | 'mid' | 'high' };
+  /** 持ち物と装備（Phase 3）。 */
+  kit?: KitSave;
+  /** 生き物の亡きがら（箱庭の単位）。 */
+  remains?: Remains[];
 };
 
 const asWorld = (s: AdventureSave) => ({ version: 4 as const, seed: s.seed, settings: s.settings, born: s.born, saved: s.saved, state: s.state });
@@ -27,6 +33,8 @@ export function validSave(v: unknown): v is AdventureSave {
   if (s.version !== SAVE_VERSION || (s.mode !== 'terrarium' && s.mode !== 'adventure')) return false;
   if (s.player && ![s.player.x, s.player.y, s.player.z, s.player.facing, s.player.yaw].every(Number.isFinite)) return false;
   if (s.options?.quality !== undefined && !['low', 'mid', 'high'].includes(s.options.quality)) return false;
+  if (s.kit !== undefined && !validKit(s.kit)) return false;
+  if (s.remains !== undefined && !Array.isArray(s.remains)) return false;
   return validWorld(asWorld(s));
 }
 

@@ -1,0 +1,252 @@
+// MONSTER TERRARIUM ADVENTURE（仮称）Phase 1 試作版。
+// 1つの世界（地形＋生態系）を、テラリウムモード（上空から観察）とアドベンチャーモード（地上を歩く）で共有する。
+// モードを切り替えても世界は作り直さず、同じ生態系が動き続ける。
+import './style.css';
+import { biomes, preset, type Settings } from './mt/world';
+import { dayPhase, dayPhaseNames, daylightAt, environment, weatherNames, worldHour, type Environment } from './mt/environment';
+import { ecosystem } from './mt/ecosystem';
+import { makeScene } from './mt/scene';
+import { speciesGuide } from './mt/species-guide';
+import { CATCHUP_DT, catchUpPlan, duration } from './mt/catchup';
+import { input, pollInput, endFrame, getLastDevice } from './e118/core/input';
+import { adventureMode } from './adventure/adventure-mode';
+import { applyPresence } from './adventure/presence';
+import { ADVENTURE_TIME } from './adventure/scale';
+import { loadSave, writeSave, type AdventureSave, type Mode } from './save';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const terrariumHost = $('terrarium'), adventureHost = $('adventure');
+const setup = $('setup'), status = $('status'), eventLine = $('event'), hint = $('hint'), fade = $('fade');
+const modeBar = $('modebar'), modeButton = $<HTMLButtonElement>('mode-button'), speedButton = $<HTMLButtonElement>('speed-button');
+const guideButton = $<HTMLButtonElement>('guide-button'), controls = $('controls');
+const clock = $('clock'), census = $('census');
+const openGuide = speciesGuide($<HTMLDialogElement>('species-guide'), guideButton);
+const STEP = .075;
+
+let world: AdventureSave | undefined;
+let sim: ReturnType<typeof ecosystem> | undefined;
+let mode: Mode = 'terrarium';
+let speed = 1;
+let switching = false;
+let catching: { left: number; total: number; seconds: number; births: number; deaths: number } | undefined;
+let env: Environment | undefined;
+let daylight = 1;
+let notifyUntil = 0;
+/** この世界で地上へ降りたことがあるか（あれば前回の場所から続ける）。 */
+let landedBefore = false;
+
+function notice(text: string, ms = 5200) { eventLine.textContent = text; notifyUntil = Date.now() + ms; }
+
+const terrarium = makeScene(terrariumHost);
+const adventure = adventureMode(adventureHost, { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button') });
+
+function snapshot(): AdventureSave | undefined {
+  if (!world || !sim) return undefined;
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode };
+}
+let saving = false;
+async function persist() {
+  const s = snapshot();
+  if (!s || saving || catching) return;
+  saving = true;
+  try { await writeSave(s); world = s; } catch { notice('保存できませんでした。次の自動保存で再試行します。'); } finally { saving = false; }
+}
+
+/** 世界を組み立てる：地形はテラリウムの描画が作り、同じ地形を生態系とアドベンチャーモードが使う。 */
+let builtFrontier = -1;
+let builtMarks: unknown;
+function assemble(save: AdventureSave) {
+  world = save;
+  landedBefore = Boolean(save.player);
+  builtFrontier = save.state.frontier ?? 0; builtMarks = save.state.landMarks;
+  const land = terrarium.build(save.seed, save.settings, builtFrontier, save.state.landMarks);
+  sim = ecosystem(save.seed, land, save.settings, save.state);
+  terrarium.observe(sim.state);
+  adventure.build(land, save.settings, save.seed, save.player);
+}
+/** 開拓や長雨で地形が変わったら、両方の描画を作り直す（テラリウムと同じ）。 */
+function regrow() {
+  if (!sim || !world) return;
+  const expanded = (sim.state.frontier ?? 0) !== builtFrontier;
+  if (!expanded && sim.state.landMarks === builtMarks) return;
+  builtFrontier = sim.state.frontier ?? 0; builtMarks = sim.state.landMarks;
+  const land = terrarium.build(world.seed, world.settings, builtFrontier, sim.state.landMarks);
+  if (expanded) sim = ecosystem(world.seed, land, world.settings, sim.state);
+  terrarium.observe(sim.state);
+  adventure.build(land, world.settings, world.seed, adventure.save());
+}
+
+function showMode(next: Mode) {
+  mode = next;
+  const adv = next === 'adventure';
+  document.body.classList.toggle('adventure', adv);
+  terrariumHost.hidden = adv; adventureHost.hidden = !adv;
+  controls.hidden = !adv;
+  speedButton.hidden = adv; guideButton.hidden = adv;
+  modeButton.textContent = adv ? '空へ戻る' : '地上へ降りる';
+  window.dispatchEvent(new Event('resize'));
+  adventure.resize();
+  showHint();
+}
+function showHint() {
+  const touch = getLastDevice() === 'touch' || matchMedia('(pointer: coarse)').matches;
+  hint.textContent = mode === 'adventure'
+    ? touch ? '左側をなぞって移動（端まで倒すと走る）· 右側をなぞって視点 · JUMP · 「空へ戻る」で上空へ'
+      : 'WASD 移動 · Shift 走る · ドラッグで視点 · Space ジャンプ · Tab で上空へ（ゲームパッド：−ボタン）'
+    : 'ドラッグで回転 · 2本指で移動 · ピンチで拡大 · ダブルタップで動物を追う · 「地上へ降りる」で世界に降り立つ';
+  hint.hidden = false;
+  clearTimeout(hintTimer); hintTimer = window.setTimeout(() => (hint.hidden = true), 9000);
+}
+let hintTimer = 0;
+
+/** モードの切り替え：画面を一瞬暗くして入れ替える。世界はそのまま動き続ける。 */
+function switchMode() {
+  if (!sim || switching || catching) return;
+  switching = true;
+  fade.classList.add('on');
+  setTimeout(() => {
+    if (mode === 'terrarium') {
+      // 追いかけている動物がいれば、その近くに降り立つ。
+      const id = terrarium.following;
+      const target = id !== undefined ? sim!.state.creatures.find((c) => c.id === id) : undefined;
+      if (target) adventure.landAt(target.x + .5, target.z + .5);
+      else if (!landedBefore) {
+        // 初めて降りるときは、生き物の群れが見える場所へ。
+        const herd = sim!.state.creatures.filter((c) => c.genes.diet !== 'meat' && !c.genes.fins && !c.flying);
+        const pick = herd[Math.floor(Math.random() * herd.length)];
+        if (pick) adventure.landAt(pick.x + 1.6, pick.z + 1.2);
+      }
+      landedBefore = true;
+      showMode('adventure');
+      notice(target ? `「${terrarium.nameOf(target.id) ?? '生き物'}」のそばに降り立ちました` : '世界に降り立ちました。地上では時間がゆっくり流れます');
+    } else showMode('terrarium');
+    fade.classList.remove('on');
+    switching = false;
+    void persist();
+  }, 360);
+}
+modeButton.addEventListener('click', switchMode);
+speedButton.addEventListener('click', () => { speed = speed === 1 ? 4 : speed === 4 ? 16 : 1; speedButton.textContent = `早送り ×${speed}`; });
+guideButton.addEventListener('click', () => { if (world && sim) openGuide(sim.state, world.settings); });
+
+const times = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function updateHud() {
+  if (!world || !sim) return;
+  const now = new Date();
+  const hour = worldHour(now, world.born, world.settings.day);
+  daylight = daylightAt(hour);
+  env = environment(world.seed, world.settings, sim.state.elapsed);
+  $('time').textContent = times.format(now);
+  $('date').textContent = `${env.season}・${weatherNames[env.weather]} ${Math.round(env.temperature)}℃`;
+  const phase = dayPhase(hour); const p = $('phase'); p.textContent = `世界は${dayPhaseNames[phase]}`; p.dataset.phase = phase;
+  const kinds = sim.state.species.filter((s) => s.extinct === undefined).length;
+  const towns = (sim.state.settlements ?? []).filter((t) => t.abandoned === undefined).length;
+  $('population').textContent = `生命 ${sim.state.creatures.length}`;
+  $('generation').textContent = `${kinds}種族${towns ? `・集落${towns}` : ''}・第${sim.state.history.generation}世代`;
+  if (Date.now() > notifyUntil) eventLine.textContent = '';
+}
+
+function enter(save: AdventureSave) {
+  assemble(save);
+  setup.hidden = true; status.textContent = '';
+  modeBar.hidden = false; clock.hidden = false; census.hidden = false;
+  showMode(save.mode);
+  const plan = catchUpPlan(Date.now() - save.saved);
+  if (plan.steps) catching = { left: plan.steps, total: plan.steps, seconds: plan.seconds, births: save.state.history.births, deaths: save.state.history.deaths };
+  updateHud();
+}
+
+async function start() {
+  let save: AdventureSave | undefined;
+  try { save = await loadSave(); } catch { status.textContent = '保存データを読み込めません。ブラウザのストレージを確認してください。'; return; }
+  if (save) { enter(save); return; }
+  // 新しい世界を創る。
+  status.textContent = '';
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  let settings: Settings = preset(0, seed);
+  const biome = $<HTMLSelectElement>('biome');
+  biomes.forEach((name, i) => biome.add(new Option(name, String(i))));
+  const preview = () => terrarium.build(seed, settings);
+  biome.addEventListener('change', () => { settings = preset(Number(biome.value), seed); preview(); });
+  preview(); terrarium.setPreview(true);
+  setup.hidden = false;
+  setup.querySelector('form')!.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const land = terrarium.build(seed, settings);
+    const first = ecosystem(seed, land, settings);
+    const now = Date.now();
+    const fresh: AdventureSave = { version: 1, seed, settings: { ...settings }, born: now, saved: now, state: first.state, mode: 'terrarium' };
+    try { await writeSave(fresh); } catch { notice('世界を保存できませんでした。'); return; }
+    terrarium.setPreview(false);
+    enter(fresh);
+    notice('世界が誕生しました。「地上へ降りる」で世界に降り立てます');
+  });
+}
+
+let last = 0, accumulator = 0, hudAt = 0;
+function frame(now: number) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.25, (now - (last || now)) / 1000); last = now;
+  pollInput(dt);
+  if (document.hidden) { endFrame(); return; }
+  if (now - hudAt > 700) { hudAt = now; updateHud(); }
+  if (!sim || !world) { terrarium.draw(now, .94); endFrame(); return; }
+  if (input.codex) switchMode();
+  if (catching) {
+    // 閉じていた間の時間を早送りする（テラリウムと同じ、1フレームあたり約25ミリ秒ぶん）。
+    const until = performance.now() + 25;
+    while (catching.left > 0 && performance.now() < until) { sim.step(CATCHUP_DT, daylight); catching.left--; }
+    status.textContent = `留守のあいだの時間を進めています… ${Math.floor((1 - catching.left / catching.total) * 100)}%`;
+    if (catching.left <= 0) {
+      const born = sim.state.history.births - catching.births, ended = sim.state.history.deaths - catching.deaths;
+      status.textContent = '';
+      notice(`留守のあいだ（${duration(catching.seconds)}）に ${born}体が生まれ、${ended}体が生涯を終えました`);
+      catching = undefined; accumulator = 0; regrow(); void persist();
+    }
+  } else if (mode === 'adventure') {
+    // 地上では時間がゆっくり流れる：細かい刻みで進めて、生き物の動きをなめらかにする。
+    accumulator += dt;
+    while (accumulator >= STEP) { sim.step(STEP * ADVENTURE_TIME, daylight); accumulator -= STEP; }
+    const p = adventure.unitPosition;
+    if (p) applyPresence(sim.state, p, adventure.running);
+  } else {
+    accumulator += dt * speed;
+    let budget = 64;
+    while (accumulator >= STEP && budget-- > 0) { sim.step(STEP, daylight); accumulator -= STEP; }
+    if (budget <= 0) accumulator = 0;
+  }
+  regrow();
+  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000);
+  else terrarium.draw(now, daylight);
+  endFrame();
+}
+requestAnimationFrame(frame);
+setInterval(() => { if (!document.hidden) void persist(); }, 15000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); void persist(); }
+  else {
+    last = 0;
+    if (hiddenAt && sim && !catching) {
+      const plan = catchUpPlan(Date.now() - hiddenAt);
+      if (plan.steps) catching = { left: plan.steps, total: plan.steps, seconds: plan.seconds, births: sim.state.history.births, deaths: sim.state.history.deaths };
+    }
+    hiddenAt = 0;
+  }
+});
+let hiddenAt = 0;
+window.addEventListener('pagehide', () => void persist());
+// iPhone Safari：ページ自体の拡大やスクロールを止める（操作はゲームにだけ届ける）。
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.target as Element | null)?.closest?.('.stage')) e.preventDefault(); }, { passive: false });
+
+// テスト用の窓口（?test のときだけ）。
+if (location.search.includes('test')) {
+  (window as unknown as { __mta: unknown }).__mta = {
+    get mode() { return mode; }, switchMode, adventure, get state() { return sim?.state; },
+    async save() { await persist(); },
+  };
+}
+void start();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { void navigator.serviceWorker.register('./sw.js').catch(console.warn); });
+}

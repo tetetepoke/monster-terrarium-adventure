@@ -1,0 +1,340 @@
+// アドベンチャーモードの景色：地形・海・草花・岩・木・食べ物の草・巣と集落・遠くの島・空と光。
+// 形と色はテラリウム（mt/scene.ts）のローポリ調をそのまま地上の大きさへ引き伸ばす。
+// 木・食べ物・巣は生態系の状態から描き直すので、テラリウムで育った森や集落がそのまま見える。
+import * as THREE from 'three';
+import { random, type Settings, type Terrain } from '../mt/world';
+import type { State } from '../mt/ecosystem';
+import { SNAG_TIME } from '../mt/nature';
+import type { Environment } from '../mt/environment';
+import type { Collider, ColliderWorld } from '../e118/world/colliders';
+import type { AdventureGround } from './ground';
+import { HORIZONTAL as S, VERTICAL as V } from './scale';
+
+/** 木の高さの倍率（箱庭の木 2.5〜6.3 → 地上 4〜10 m）。 */
+const TREE = 1.6;
+/** テラリウムの木1本が地上で表す木立の本数（親の木を含む）。箱庭で茂った森を、地上でも森に見せる。 */
+const GROVE = 4;
+/** 岩の大きさの倍率。 */
+const ROCK = 2.4;
+
+const palettes = [
+  [0x53743d, 0x9eac65, 0x284e35], [0x84a46f, 0xb8bf85, 0x3a7767],
+  [0xb98a50, 0xe6b777, 0x8f7348], [0xa6bbc3, 0xe6eff2, 0x537962],
+  [0x4a403b, 0x8c7562, 0x754539], [0x3b7247, 0x9cac60, 0x185541],
+  [0x6e914e, 0xb5bf74, 0x436645], [0x537a44, 0x8d9d63, 0x245c49],
+  [0x666866, 0x988e7c, 0x535875], [0x646794, 0xa4a6cc, 0x385c8e],
+  [0x598257, 0xabb470, 0x36665c],
+];
+
+type Sway = { value: number };
+function swaying(mat: THREE.MeshStandardMaterial, time: Sway, amount: number) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.swayTime = time;
+    shader.vertexShader = 'uniform float swayTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float swayBase = instanceMatrix[3].x * .31 + instanceMatrix[3].z * .23;
+      #else
+        float swayBase = 0.;
+      #endif
+      float swayH = max(position.y + .5, 0.);
+      transformed.x += sin(swayTime * 1.7 + swayBase) * ${amount.toFixed(3)} * swayH;
+      transformed.z += cos(swayTime * 1.3 + swayBase * 1.4) * ${(amount * .6).toFixed(3)} * swayH;`);
+  };
+}
+
+export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Settings, seed: number, ground: AdventureGround, colliders: ColliderWorld, mobile: boolean) {
+  const rng = random(seed ^ 0x5eed);
+  const [soil, grass, leaves] = palettes[settings.biome === 11 ? Math.floor(random(seed ^ 8129)() * palettes.length) : settings.biome];
+  const time: Sway = { value: 0 };
+  const disposables: { dispose(): void }[] = [];
+  const keep = <T extends { dispose(): void }>(x: T) => { disposables.push(x); return x; };
+
+  // ── 空と光 ──
+  const sky = new THREE.Color(0x89aaa1);
+  scene.background = sky;
+  scene.fog = new THREE.FogExp2(0x89aaa1, .0058);
+  const hemi = new THREE.HemisphereLight(0xfff6cf, 0x536b5e, 1.9);
+  const sun = new THREE.DirectionalLight(0xffe3ae, 2.2);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+  const sc = sun.shadow.camera;
+  sc.left = sc.bottom = -38; sc.right = sc.top = 38; sc.near = 1; sc.far = 220;
+  sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.04;
+  const moon = new THREE.DirectionalLight(0xb8cdf0, 0);
+  scene.add(hemi, sun, sun.target, moon);
+
+  // ── 地形 ──
+  const span = ground.limitRadius + 3 * S;
+  const seg = mobile ? 170 : 230;
+  const geo = keep(new THREE.PlaneGeometry(span * 2, span * 2, seg, seg));
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const rgb: number[] = [];
+  const shade = new THREE.Color(), soilC = new THREE.Color(soil), grassC = new THREE.Color(grass);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const uh = ground.unitHeight(x / S, z / S);
+    pos.setY(i, uh * V);
+    const ripple = Math.sin(x * .09 + z * .06) * Math.cos(z * .11) + rng() * .28;
+    if (uh < .31) shade.set(uh < -.3 ? 0x4b796a : 0xa9ab76);
+    else shade.copy(soilC).lerp(grassC, THREE.MathUtils.clamp(.32 + ripple * .23 + (uh - 1) * .063, 0, 1));
+    rgb.push(shade.r, shade.g, shade.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(rgb, 3));
+  geo.computeVertexNormals();
+  const groundMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+  const terrainMesh = new THREE.Mesh(geo, groundMat);
+  terrainMesh.receiveShadow = true;
+  scene.add(terrainMesh);
+
+  // ── 海と湖（同じ水面） ──
+  const waterMat = keep(new THREE.MeshStandardMaterial({ color: 0x1f6f64, roughness: .18, metalness: .05, transparent: true, opacity: .8 }));
+  waterMat.onBeforeCompile = (shader) => {
+    shader.uniforms.waveTime = time;
+    shader.vertexShader = 'varying vec3 wPos;\n' + shader.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nwPos = (modelMatrix * vec4(transformed, 1.)).xyz;');
+    shader.fragmentShader = 'uniform float waveTime; varying vec3 wPos;\n' + shader.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+      float wa = sin(wPos.x * .21 + wPos.z * .35 + waveTime * 1.23);
+      float wb = sin(wPos.x * .36 - wPos.z * .24 - waveTime * .88);
+      normal = normalize(normal + vec3(wa * .09, 0., wb * .11));`);
+  };
+  const water = new THREE.Mesh(keep(new THREE.PlaneGeometry(4000, 4000)), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.renderOrder = 2;
+  scene.add(water);
+
+  // ── 遠くの島（霧に溶けない遠景。色は空に合わせて毎フレーム変える） ──
+  const farMat = keep(new THREE.MeshBasicMaterial({ color: 0x6d8a86, fog: false }));
+  const farGeo = keep(new THREE.ConeGeometry(1, 1, 7, 2));
+  const fars = new THREE.InstancedMesh(farGeo, farMat, 9);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < 9; i++) {
+    const a = i / 9 * Math.PI * 2 + rng() * .5, r = 720 + rng() * 420;
+    dummy.position.set(Math.cos(a) * r, -6, Math.sin(a) * r);
+    dummy.scale.set(120 + rng() * 160, 50 + rng() * 120, 110 + rng() * 140);
+    dummy.rotation.set(0, rng() * 6, 0);
+    dummy.updateMatrix(); fars.setMatrixAt(i, dummy.matrix);
+  }
+  scene.add(fars);
+
+  // ── 岩（地形の特徴から。テラリウムの生き物もよける障害物） ──
+  const rocks = land.features.filter((f) => f.type === 'rock');
+  const rockMesh = new THREE.InstancedMesh(keep(new THREE.DodecahedronGeometry(1, 0)), keep(new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true })), Math.max(1, rocks.length));
+  rocks.forEach((f, i) => {
+    const x = f.x * S, z = f.z * S, y = ground.heightAt(x, z);
+    const r = f.radius * ROCK, h = f.height * .65 * ROCK * 1.6;
+    dummy.position.set(x, y + h * .18, z); dummy.scale.set(r, h, r * .82); dummy.rotation.set(0, f.yaw, 0); dummy.updateMatrix();
+    rockMesh.setMatrixAt(i, dummy.matrix);
+    rockMesh.setColorAt(i, new THREE.Color(0x748279).lerp(new THREE.Color(0xadb296), f.tint * .62));
+    colliders.add({ id: `rock${i}`, kind: 'cyl', x, z, r: r * .82, bottom: y - 2, top: y + h * 1.05, tags: ['rock'] });
+  });
+  rockMesh.castShadow = rockMesh.receiveShadow = true;
+  scene.add(rockMesh);
+
+  // ── 草・葦・花 ──
+  const tuftCount = mobile ? 2600 : 6500;
+  const tuftMat = keep(new THREE.MeshStandardMaterial({ roughness: .9 }));
+  swaying(tuftMat, time, .16);
+  const tuftGeo = keep(new THREE.ConeGeometry(.09, 1, 4)); tuftGeo.translate(0, .5, 0);
+  const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+  const bloomMat = keep(new THREE.MeshStandardMaterial({ roughness: .7 }));
+  swaying(bloomMat, time, .05);
+  const blooms = new THREE.InstancedMesh(keep(new THREE.IcosahedronGeometry(.11, 0)), bloomMat, Math.ceil(tuftCount / 6));
+  const leafC = new THREE.Color(leaves);
+  let n = 0, b = 0;
+  const lim = ground.shoreRadius;
+  for (let tries = 0; n < tuftCount && tries < tuftCount * 4; tries++) {
+    const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * lim;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const uh = ground.unitHeight(x / S, z / S);
+    if (uh < .05) continue;
+    const reed = uh < .31;
+    const y = uh * V, tint = rng();
+    for (let k = 0; k < 3 && n < tuftCount; k++) {
+      const ox = (rng() - .5) * .5, oz = (rng() - .5) * .5;
+      const h = reed ? .9 + rng() * .9 : .28 + rng() * .45;
+      dummy.position.set(x + ox, y - .04, z + oz); dummy.scale.set(1, h, 1); dummy.rotation.set((rng() - .5) * .4, rng() * 6, (rng() - .5) * .4); dummy.updateMatrix();
+      tufts.setMatrixAt(n, dummy.matrix);
+      tufts.setColorAt(n, leafC.clone().lerp(grassC, .25 + tint * .55));
+      n++;
+    }
+    if (!reed && tint > .78 && b < blooms.count) {
+      dummy.position.set(x, y + .42, z); dummy.scale.setScalar(1); dummy.rotation.set(0, 0, 0); dummy.updateMatrix();
+      blooms.setMatrixAt(b, dummy.matrix);
+      blooms.setColorAt(b, new THREE.Color(tint > .93 ? 0xddbb63 : tint > .86 ? 0xe2d9ac : 0xd5937e));
+      b++;
+    }
+  }
+  tufts.count = n; blooms.count = b;
+  scene.add(tufts, blooms);
+
+  // ── 木（生態系の木。育つ・枯れる・倒れる・焼ける） ──
+  const treeCap = (Math.round(land.features.filter((f) => f.type === 'tree').length * 1.6) + 40) * GROVE;
+  const pine = (tint: number) => settings.biome === 1 || settings.biome === 3 || tint < .53;
+  const trunkMesh = new THREE.InstancedMesh(keep(new THREE.CylinderGeometry(.63, 1, 1, 7)), keep(new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true })), treeCap);
+  const crownMat = keep(new THREE.MeshStandardMaterial({ roughness: .95, flatShading: true }));
+  swaying(crownMat, time, .025);
+  const crownMesh = new THREE.InstancedMesh(settings.biome === 3 ? keep(new THREE.ConeGeometry(1, 1, 8)) : keep(new THREE.IcosahedronGeometry(1, 1)), crownMat, treeCap * 3);
+  const pineMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1, 1, 8)), crownMat, treeCap * 3);
+  for (const m of [trunkMesh, crownMesh, pineMesh]) { m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; scene.add(m); }
+  const treeColliders = new Map<number, Collider>();
+  const snag = new THREE.Color(0x7a6d5c), charred = new THREE.Color(0x2a2522), bark = new THREE.Color(0x6a543a);
+  const ochre = new THREE.Color(0xdaa153), scarlet = new THREE.Color(0xb34e30), frost = new THREE.Color(0xe6f4fa);
+  let treeStamp = '';
+  function drawTrees(state: State, env: Environment | undefined) {
+    const list = state.trees ?? [];
+    const stamp = list.length + ':' + list.reduce((s, t) => s + t.growth + (t.dead ?? 0), 0).toFixed(1) + ':' + (env?.autumn ?? 0).toFixed(2) + (env?.snowCover ?? 0).toFixed(2);
+    if (stamp === treeStamp) return;
+    treeStamp = stamp;
+    let tn = 0, cn = 0, pn = 0;
+    const seen = new Set<number>();
+    for (const t of list.slice(0, Math.floor(treeCap / GROVE))) for (let g = 0; g < GROVE; g++) {
+      // 木立：親の木のまわりに、同じ育ち具合・同じ運命の木を数本。位置は木の番号から決まる（毎回同じ）。
+      const hash = Math.sin((t.id + 1) * 12.9898 + g * 78.233) * 43758.5453, u = hash - Math.floor(hash);
+      const ga = g === 0 ? 0 : u * Math.PI * 2 + g * 2.1, gr = g === 0 ? 0 : 3.4 + ((u * 7.13) % 1) * 4.2;
+      const x = t.x * S + Math.cos(ga) * gr, z = t.z * S + Math.sin(ga) * gr, y = ground.heightAt(x, z);
+      if (g > 0 && (y < .4 || Math.hypot(x, z) > ground.shoreRadius - 2)) continue;
+      const h = t.height * TREE * (.18 + .82 * t.growth) * (g === 0 ? 1 : .7 + ((u * 3.7) % 1) * .35);
+      const key = t.id * GROVE + g;
+      const fall = t.dead === undefined ? 0 : THREE.MathUtils.smoothstep(state.elapsed - t.dead, SNAG_TIME * .78, SNAG_TIME);
+      const lean = fall * Math.PI * .48;
+      const fx = Math.sin(t.yaw) * Math.sin(lean), fz = Math.cos(t.yaw) * Math.sin(lean);
+      const w = .16 + h * .028;
+      dummy.position.set(x + fx * h * .3, y + Math.cos(lean) * h * .3, z + fz * h * .3);
+      dummy.scale.set(w, h * .68, w); dummy.rotation.set(lean, t.yaw, 0, 'YXZ'); dummy.updateMatrix();
+      trunkMesh.setMatrixAt(tn, dummy.matrix);
+      trunkMesh.setColorAt(tn, t.burnt ? charred : t.dead !== undefined ? snag : bark);
+      tn++;
+      // 立っている木だけが通せんぼする（倒れた木はまたげる）。
+      if (fall < .5 && t.growth > .2) {
+        seen.add(key);
+        let c = treeColliders.get(key);
+        if (!c) { c = colliders.add({ id: `tree${key}`, kind: 'cyl', x, z, r: w * .9, bottom: y - 1, top: y + h, tags: ['tree'], climbable: false }); treeColliders.set(key, c); }
+        else { c.r = w * .9; c.top = y + h; c.enabled = true; }
+      }
+      if (t.dead !== undefined) continue;
+      const tint = g === 0 ? t.tint : (t.tint + u * .3) % 1;
+      const evergreen = pine(tint);
+      for (let j = 0; j < 3; j++) {
+        const color = new THREE.Color(leaves).lerp(grassC, .12 + j * .13 + tint * .2);
+        const turn = evergreen ? 0 : THREE.MathUtils.smoothstep(env?.autumn ?? 0, .04 + tint * .18, .43 + tint * .23);
+        color.lerp(tint > .78 ? scarlet : ochre, turn * .92).lerp(frost, (env?.snowCover ?? 0) * (.18 + j * .16));
+        const cw = h * (.245 - j * .056) * (1 - turn * .16);
+        // 地上から見上げる木なので、テラリウムより葉を高い位置に付け、幹の下を歩けるようにする。
+        dummy.position.set(x + Math.sin(t.yaw) * j * .3, y + h * (evergreen ? .58 + j * .16 : .66 + j * .14), z);
+        dummy.scale.set(cw, evergreen ? h * .48 : h * .26, cw); dummy.rotation.set(0, t.yaw + j + g, 0); dummy.updateMatrix();
+        if (evergreen) { pineMesh.setMatrixAt(pn, dummy.matrix); pineMesh.setColorAt(pn, color); pn++; }
+        else { crownMesh.setMatrixAt(cn, dummy.matrix); crownMesh.setColorAt(cn, color); cn++; }
+      }
+    }
+    for (const [id, c] of treeColliders) if (!seen.has(id)) c.enabled = false;
+    colliders.markMoved();
+    trunkMesh.count = tn; crownMesh.count = cn; pineMesh.count = pn;
+    for (const m of [trunkMesh, crownMesh, pineMesh]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
+  }
+
+  // ── 食べ物の草（生き物が食べる植物） ──
+  const bushMat = keep(new THREE.MeshStandardMaterial({ color: 0x5f8f45, roughness: .9, flatShading: true }));
+  swaying(bushMat, time, .04);
+  const bushes = new THREE.InstancedMesh(keep(new THREE.IcosahedronGeometry(1, 0)), bushMat, 460);
+  bushes.receiveShadow = true;
+  scene.add(bushes);
+  function drawFood(state: State) {
+    let k = 0;
+    for (const f of state.food) {
+      if (k >= bushes.instanceMatrix.count) break;
+      if (f.water || f.amount < .04) continue;
+      const x = f.x * S, z = f.z * S, s = .25 + f.amount * .55;
+      dummy.position.set(x, ground.heightAt(x, z) + s * .35, z); dummy.scale.set(s * 1.3, s * .8, s * 1.2); dummy.rotation.set(0, x + z, 0); dummy.updateMatrix();
+      bushes.setMatrixAt(k, dummy.matrix);
+      bushes.setColorAt(k, new THREE.Color(0x6f9a46).lerp(new THREE.Color(0xd4b04c), f.amount > .85 ? .45 : 0));
+      k++;
+    }
+    bushes.count = k; bushes.instanceMatrix.needsUpdate = true; if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
+  }
+
+  // ── 巣・住居・集落の火 ──
+  const nestMesh = new THREE.InstancedMesh(keep(new THREE.TorusGeometry(1, .38, 5, 12)), keep(new THREE.MeshStandardMaterial({ color: 0x7a5a38, roughness: 1, flatShading: true })), 24);
+  const wallMesh = new THREE.InstancedMesh(keep(new THREE.CylinderGeometry(1, 1.08, 1, 9)), keep(new THREE.MeshStandardMaterial({ color: 0x9c7d58, roughness: 1, flatShading: true })), 24);
+  const roofMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1, 1, 9)), keep(new THREE.MeshStandardMaterial({ color: 0x8a6a3e, roughness: 1, flatShading: true })), 24);
+  const fireMat = keep(new THREE.MeshBasicMaterial({ color: 0xff9a40 }));
+  const fireMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1, 1, 6)), fireMat, 8);
+  for (const m of [nestMesh, wallMesh, roofMesh]) { m.castShadow = m.receiveShadow = true; }
+  scene.add(nestMesh, wallMesh, roofMesh, fireMesh);
+  const homeColliders = new Map<number, Collider>();
+  function drawHomes(state: State) {
+    let ni = 0, hi = 0;
+    const seen = new Set<number>();
+    for (const nest of state.nests) {
+      const x = nest.x * S, z = nest.z * S, y = ground.heightAt(x, z);
+      if ((nest.level ?? 0) >= 1) {
+        const r = 1.3 + (nest.level ?? 1) * .35;
+        dummy.rotation.set(0, nest.id, 0);
+        dummy.position.set(x, y + .9, z); dummy.scale.set(r, 1.8, r); dummy.updateMatrix(); wallMesh.setMatrixAt(hi, dummy.matrix);
+        dummy.position.set(x, y + 2.5, z); dummy.scale.set(r * 1.3, 1.6, r * 1.3); dummy.updateMatrix(); roofMesh.setMatrixAt(hi, dummy.matrix);
+        hi++;
+        seen.add(nest.id);
+        let c = homeColliders.get(nest.id);
+        if (!c) { c = colliders.add({ id: `home${nest.id}`, kind: 'cyl', x, z, r: r * 1.02, bottom: y - 1, top: y + 3.3, tags: ['house'] }); homeColliders.set(nest.id, c); }
+        else { c.x = x; c.z = z; c.r = r * 1.02; c.enabled = true; }
+      } else if (nest.vacantAt === undefined) {
+        dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.position.set(x, y + .12, z); dummy.scale.setScalar(.7 + nest.strength * .4); dummy.updateMatrix(); nestMesh.setMatrixAt(ni++, dummy.matrix);
+      }
+    }
+    for (const [id, c] of homeColliders) if (!seen.has(id)) c.enabled = false;
+    colliders.markMoved();
+    let fi = 0;
+    for (const t of state.settlements ?? []) {
+      if (t.abandoned !== undefined || fi >= 8) continue;
+      const x = t.x * S, z = t.z * S;
+      dummy.rotation.set(0, 0, 0); dummy.position.set(x, ground.heightAt(x, z) + .35, z); dummy.scale.set(.35, .8, .35); dummy.updateMatrix();
+      fireMesh.setMatrixAt(fi++, dummy.matrix);
+    }
+    nestMesh.count = ni; wallMesh.count = roofMesh.count = hi; fireMesh.count = fi;
+    for (const m of [nestMesh, wallMesh, roofMesh, fireMesh]) m.instanceMatrix.needsUpdate = true;
+  }
+
+  // ── 空の色・光の強さ（テラリウムの描画と同じ考え方） ──
+  const noon = new THREE.Color(0x9fbfc4), night = new THREE.Color(0x182c33), dusk = new THREE.Color(0x947c65), storm = new THREE.Color(0x5d6866);
+  const moonSky = new THREE.Color(0xc4d4f2), moonGround = new THREE.Color(0x4a5a72);
+  function updateSky(light: number, env: Environment | undefined, focus: THREE.Vector3) {
+    const cloud = env ? Math.min(1, (env.weather === 'cloudy' ? env.intensity * .55 : 0) + env.rain * .8 + env.snow * .45 + env.fog * .5 + env.storm * .3) : 0;
+    const lit = light * (1 - cloud * .38);
+    sky.copy(night).lerp(dusk, Math.min(lit * 2.8, 1)).lerp(noon, lit).lerp(storm, cloud * .45);
+    const fog = scene.fog as THREE.FogExp2;
+    fog.color.copy(sky);
+    fog.density = .0042 + (env?.fog ?? 0) * .012 + (env?.rain ?? 0) * .004;
+    farMat.color.copy(new THREE.Color(0x5f7b78).lerp(sky, .55 + cloud * .3));
+    const dark = Math.max(0, 1 - light * 1.6);
+    moon.intensity = dark * 1.1 * (1 - cloud * .5);
+    hemi.color.set(0xfff6cf).lerp(moonSky, dark * .7);
+    hemi.groundColor.set(0x536b5e).lerp(moonGround, dark * .6);
+    hemi.intensity = .55 + dark * .4 + lit * 1.35;
+    sun.intensity = (.15 + lit * 2.0) * (1 - cloud * .55);
+    // 影は主人公のまわりだけ細かく作る（太陽はいつも同じ向きから当てる）。
+    sun.position.set(focus.x - 60, focus.y + 90, focus.z + 25);
+    sun.target.position.copy(focus);
+    moon.position.set(focus.x + 50, focus.y + 70, focus.z - 40);
+    moon.target = sun.target;
+    groundMat.color.setScalar(1).lerp(new THREE.Color(0xd8e4ea), (env?.snowCover ?? 0) * .5);
+  }
+
+  let lastSlow = -Infinity;
+  return {
+    sun,
+    update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3) {
+      time.value = nowSec;
+      updateSky(light, env, focus);
+      if (nowSec - lastSlow > 1.5) {
+        lastSlow = nowSec;
+        drawTrees(state, env);
+        drawFood(state);
+        drawHomes(state);
+      }
+    },
+    /** 生態系が作り直されたとき（世界の読み込み直後）に、すぐ描き直す。 */
+    refresh() { lastSlow = -Infinity; treeStamp = ''; },
+    dispose() { for (const d of disposables) d.dispose(); },
+  };
+}
+export type AdventureWorld = ReturnType<typeof adventureWorld>;

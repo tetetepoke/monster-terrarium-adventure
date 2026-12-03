@@ -22,7 +22,8 @@ import { minimap } from './minimap';
 import { combat } from './combat';
 import type { Kit } from './kit';
 import type { Remains } from './remains';
-import { itemName } from './items';
+import { itemName, ARMORS } from './items';
+import { buildCave, type CaveLevel } from './cave';
 import { HEART, likes, rideable, type Wildlife } from './wildlife';
 import { bodySize } from '../mt/animal-shape';
 import { archetype } from '../mt/bestiary';
@@ -145,6 +146,10 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     if (!player) return undefined;
     const p = player.pos;
     if (wild.riding !== null) return { label: '降りる', run: () => dismount(state) };
+    const door = world?.entrances().find((e) => Math.hypot(e.x - p.x, e.z - p.z) < 3.4);
+    if (door) return { label: '洞窟に入る', run: () => enterCave(door) };
+    const fire = api.campfires.some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 3.5) || (state.settlements ?? []).some((t) => t.abandoned === undefined && Math.hypot(t.x * S - p.x, t.z * S - p.z) < 4.5);
+    if (fire && api.onCook) return { label: '料理', run: () => api.onCook!() };
     const person = state.creatures.find((c) => c.health > 0 && (archetype(c.genes.form)?.primate ?? 0) >= 3 && Math.hypot(c.x * S - p.x, c.z * S - p.z) < 3);
     if (person && api.onTalk) return { label: '話す', run: () => { person.rethink = 4; person.target = { x: person.x, z: person.z }; api.onTalk!(state, person); } };
     const close = state.creatures.filter((c) => c.health > 0 && !c.flying && (archetype(c.genes.form)?.primate ?? 0) < 3 && Math.hypot(c.x * S - p.x, c.z * S - p.z) < 2.6 + bodySize(c.genes))
@@ -170,7 +175,7 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     if (bush) return { label: '採る', run: () => {
       // 茂みは生き物の食べ物でもある。採ると、そのぶん実りが減る。
       bush.amount = Math.max(0, bush.amount - .25);
-      kit.add('mta_plant_fiber');
+      kit.add('mta_plant_fiber', kit.basket ? 2 : 1);
       const berry = bush.amount > .3 && Math.random() < .55;
       if (berry) kit.add('mta_berry');
       say(`植物の繊維${berry ? 'と木の実' : ''}を手に入れた（茂みの実りが少し減った）`);
@@ -185,9 +190,9 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     if (player) { player.teleport(player.pos.x + Math.cos(player.facing) * 1.4, player.pos.z - Math.sin(player.facing) * 1.4); }
     say(c ? `「${wild.nameOf(c)}」から降りた` : '降りた');
   }
-  let hurtFlash = 0, heartsShown = '';
+  let hurtFlash = 0, heartsShown = '', armorShown = '';
   /** 生き物の攻撃を受けた。盾があれば防ぐ。 */
-  function hurt(amount: number, by: { genes: { form?: number } }) {
+  function hurt(amount: number, by: { genes: { form?: number } } | string) {
     if (!player || !ground) return;
     let dmg = amount;
     if (kit.shieldOn && kit.shield && !kit.bowOn) {
@@ -204,15 +209,110 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
       wild.hp = wild.maxHp; wild.hostile.clear(); wild.riding = null;
       TUNING.walk = WALK; TUNING.run = RUN;
       climber && (climber.active = false);
+      if (cave) exitCave();
       player.teleport(ground.spawn.x, ground.spawn.z);
       say('気を失った……。目を覚ますと、見覚えのある場所にいた');
-    } else if (dmg) say(`${archetype(by.genes.form)?.name ?? '生き物'}の攻撃を受けた（−${dmg}）`);
+    } else if (dmg) say(`${typeof by === 'string' ? by : archetype(by.genes.form)?.name ?? '生き物'}の攻撃を受けた（−${dmg}）`);
     wild.onChange();
+  }
+
+  /** スタミナの輪・ハート・戦っている相手（地上と洞窟で共通）。 */
+  function hudFrame(dt: number, state: State, P: PlayerController) {
+    // スタミナの輪（主人公の横）。満タンがしばらく続いたら隠す。
+    const show = stamina.ratio < 1 || stamina.shownFor < 1.2;
+    ui.stamina.hidden = !show;
+    if (show) {
+      head.set(P.pos.x, P.pos.y + 1.6, P.pos.z).project(camera);
+      const w = host.clientWidth, h = host.clientHeight;
+      ui.stamina.style.transform = `translate(${(head.x * .5 + .5) * w + 46}px, ${(-head.y * .5 + .5) * h - 20}px)`;
+      ring.style.strokeDashoffset = String(100 - stamina.ratio * 100);
+      ui.stamina.classList.toggle('tired', stamina.exhausted);
+    }
+    // ハートと、戦っている相手の体力
+    const hs = `${wild.hp}/${wild.maxHp}`;
+    if (hs !== heartsShown) {
+      heartsShown = hs;
+      const n = wild.maxHp / HEART;
+      ui.hearts.innerHTML = Array.from({ length: n }, (_, i) => { const f = Math.max(0, Math.min(1, (wild.hp - i * HEART) / HEART)); return `<i style="--f:${f}"></i>`; }).join('');
+    }
+    hurtFlash = Math.max(0, hurtFlash - dt); ui.hurt.style.opacity = String(hurtFlash * 1.6);
+    const foe = wild.foe !== null && performance.now() < wild.foeUntil ? state.creatures.find((c) => c.id === wild.foe) : undefined;
+    ui.foe.hidden = !foe;
+    if (foe) {
+      const boss = wild.bosses.has(foe.id);
+      ui.foe.innerHTML = `<span>${boss ? `${archetype(foe.genes.form)?.name ?? ''}のぬし「${wild.nameOf(foe)}」` : archetype(foe.genes.form)?.name ?? '生き物'}</span><b style="--f:${Math.max(0, foe.health)}"></b>`;
+      ui.foe.classList.toggle('boss', boss);
+    }
+    const caveFoe = cave?.foes.find((f) => f.alive && Math.hypot(f.x - P.pos.x, f.z - P.pos.z) < 16);
+    if (caveFoe) { ui.foe.hidden = false; ui.foe.classList.add('boss'); ui.foe.innerHTML = `<span>${caveFoe.name}</span><b style="--f:${caveFoe.hp / caveFoe.max}"></b>`; }
+  }
+
+  // ── 洞窟 ──
+  let cave: CaveLevel | undefined, caveP: PlayerController | undefined, caveCam: ThirdPersonCamera | undefined, caveFight: ReturnType<typeof combat> | undefined;
+  let caveFrom: { x: number; z: number; yaw: number; key: string } | undefined;
+  function enterCave(e: { key: string; x: number; z: number; yaw: number }) {
+    if (!player || cave) return;
+    const cleared = api.isCleared?.(e.key) ?? false;
+    cave = buildCave(e.key, cleared, quality);
+    caveFrom = { x: e.x, z: e.z, yaw: e.yaw, key: e.key };
+    setGround(cave.ground);
+    climber && (climber.active = false);
+    wild.riding = null; TUNING.walk = WALK; TUNING.run = RUN;
+    caveP = new PlayerController(visual, cave.colliders);
+    cave.scene.add(visual.root);
+    caveCam = new ThirdPersonCamera(camera, cave.colliders);
+    const c = cave;
+    caveCam.extraSolid = (x, y, z) => y > (c.ground.ceilingAt?.(x, z) ?? 99) - .25;
+    caveCam.setView(Math.atan2(-c.chamber.x, -c.chamber.z));
+    caveP.facing = Math.atan2(c.chamber.x, c.chamber.z);
+    caveFight = combat(c.scene, kit, c.ground, say, wild, () => c.foes, () => {
+      api.onCaveCleared?.(e.key);
+      kit.add('mta_crystal', 3); kit.add(api.civStage >= 7 ? 'mta_iron_ingot' : 'mta_fang', 2);
+      say('洞窟のぬしを倒した！ 水晶と戦利品を手に入れた');
+    });
+    ui.map.hidden = true;
+    say(cleared ? '洞窟に入った（ぬしはもういない）' : '洞窟に入った。奥から重い足音がする……');
+  }
+  function exitCave() {
+    if (!cave || !caveFrom || !player || !ground) return;
+    cave.dispose(); cave = undefined; caveP = undefined; caveCam = undefined; caveFight = undefined;
+    setGround(ground);
+    scene.add(visual.root);
+    player.teleport(caveFrom.x + Math.sin(caveFrom.yaw) * 2.5, caveFrom.z + Math.cos(caveFrom.yaw) * 2.5);
+    cam?.setView(caveFrom.yaw + Math.PI);
+    ui.map.hidden = false;
+    say('洞窟から出た');
+  }
+  function caveFrame(dt: number, state: State) {
+    if (!cave || !caveP || !caveCam || !caveFight) return;
+    caveCam.addLook(input.lookX, input.lookY);
+    const { forward, right } = caveCam.basis();
+    if (stamina.exhausted) input.run = false;
+    const steps = Math.max(1, Math.ceil(dt / (1 / 30)));
+    for (let i = 0; i < steps; i++) { caveP.update(dt / steps, input, forward, right); if (i === 0) input.jump = false; }
+    const moving = caveP.horizontalSpeed > .6;
+    stamina.update(dt, moving && caveP.horizontalSpeed > TUNING.walk + .4 ? 'run' : 'rest', caveP.onGround);
+    if (input.breakForm || input.actionR) { camera.getWorldDirection(aim); caveFight.attack(state, caveP.pos, caveP.facing, aim, cave.targets); }
+    const near = cave.atExit(caveP.pos) ? { label: '外に出る', run: exitCave } : undefined;
+    ui.action.hidden = !near;
+    if (near) { ui.action.textContent = near.label; if (input.action) { near.run(); return; } }
+    if (input.toolNext || input.toolPrev) kit.cycle(input.toolNext ? 1 : -1);
+    ui.attack.textContent = kit.bowOn ? '射る' : '攻撃';
+    caveFight.update(dt, state, caveP.pos, caveP.facing, cave.targets);
+    cave.update(dt, caveP.pos, (n) => hurt(n, '洞窟のぬし'));
+    if (!cave) return;
+    visual.update(dt);
+    caveCam.update(dt, caveP.pos, caveP.moving, caveP.facing);
+    renderer.render(cave.scene, camera);
+    hudFrame(dt, state, caveP);
   }
 
   function frame(dt: number, state: State, env: Environment | undefined, light: number, nowSec: number, remains: Remains[], paused = false) {
     if (!player || !cam || !world || !layer || !ground || !climber || !fight) return;
     if (paused) { input.moveX = input.moveY = input.lookX = input.lookY = 0; input.jump = input.breakForm = input.actionR = input.action = false; }
+    if (cave) { caveFrame(dt, state); return; }
+    const armorKey = kit.armor?.id ?? '';
+    if (armorKey !== armorShown) { armorShown = armorKey; visual.setArmor(kit.armor ? ARMORS[kit.armor.id.split('-')[0]]?.color ?? 0x9a6b45 : null); }
     cam.addLook(input.lookX, input.lookY);
     const { forward, right } = cam.basis();
     // へとへとのときは走れず、ゆっくりしか泳げない。
@@ -265,34 +365,10 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     visual.update(dt);
     cam.update(dt, player.pos, player.moving, player.facing);
     layer.update(state, player.pos, nowSec, dt, (id) => wild.bosses.has(id) ? 'boss' : wild.tamed(id) ? 'tamed' : (wild.hostile.get(id) ?? 0) > performance.now() ? 'hostile' : undefined, wild.riding ?? undefined);
-    world.update(state, env, nowSec, light, player.pos, api.civStage);
+    world.update(state, env, nowSec, light, player.pos, api.civStage, api.campfires);
     renderer.render(scene, camera);
-    // スタミナの輪（主人公の横）。満タンがしばらく続いたら隠す。
-    const show = stamina.ratio < 1 || stamina.shownFor < 1.2;
-    ui.stamina.hidden = !show;
-    if (show) {
-      head.set(player.pos.x, player.pos.y + 1.6, player.pos.z).project(camera);
-      const w = host.clientWidth, h = host.clientHeight;
-      ui.stamina.style.transform = `translate(${(head.x * .5 + .5) * w + 46}px, ${(-head.y * .5 + .5) * h - 20}px)`;
-      ring.style.strokeDashoffset = String(100 - stamina.ratio * 100);
-      ui.stamina.classList.toggle('tired', stamina.exhausted);
-    }
-    // ハートと、戦っている相手の体力
-    const hs = `${wild.hp}/${wild.maxHp}`;
-    if (hs !== heartsShown) {
-      heartsShown = hs;
-      const n = wild.maxHp / HEART;
-      ui.hearts.innerHTML = Array.from({ length: n }, (_, i) => { const f = Math.max(0, Math.min(1, (wild.hp - i * HEART) / HEART)); return `<i style="--f:${f}"></i>`; }).join('');
-    }
-    hurtFlash = Math.max(0, hurtFlash - dt); ui.hurt.style.opacity = String(hurtFlash * 1.6);
-    const foe = wild.foe !== null && performance.now() < wild.foeUntil ? state.creatures.find((c) => c.id === wild.foe) : undefined;
-    ui.foe.hidden = !foe;
-    if (foe) {
-      const boss = wild.bosses.has(foe.id);
-      ui.foe.innerHTML = `<span>${boss ? `${archetype(foe.genes.form)?.name ?? ''}のぬし「${wild.nameOf(foe)}」` : archetype(foe.genes.form)?.name ?? '生き物'}</span><b style="--f:${Math.max(0, foe.health)}"></b>`;
-      ui.foe.classList.toggle('boss', boss);
-    }
-    if (nowSec - mapAt > .2) { mapAt = nowSec; map.update(state, player.pos.x, player.pos.z, player.facing, cam.yaw); }
+    hudFrame(dt, state, player);
+    if (nowSec - mapAt > .2) { mapAt = nowSec; map.update(state, player.pos.x, player.pos.z, player.facing, cam.yaw, api.questMarks); }
     // 端末が重いときは解像度を下げる（テラリウムの描画と同じ考え方）。
     frames++; if (dt > 1 / 24) slow++;
     if (frames >= 90) {
@@ -317,12 +393,30 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
 
   const api = {
     onTalk: undefined as undefined | ((state: State, c: import('../mt/ecosystem').Creature) => void),
+    onCook: undefined as undefined | (() => void),
+    onCaveCleared: undefined as undefined | ((key: string) => void),
+    isCleared: undefined as undefined | ((key: string) => boolean),
+    /** 置いたたき火（地上の座標、m）。 */
+    campfires: [] as { x: number; z: number }[],
+    /** 地図に出す依頼の目印（m）。 */
+    questMarks: [] as { x: number; z: number }[],
+    /** たき火を主人公の前に置く。 */
+    placeCampfire() {
+      if (!player || cave) return undefined;
+      const f = { x: player.pos.x + Math.sin(player.facing) * 1.6, z: player.pos.z + Math.cos(player.facing) * 1.6 };
+      api.campfires.push(f); if (api.campfires.length > 6) api.campfires.shift();
+      return f;
+    },
+    /** 料理の効果（スタミナが減りにくい）。 */
+    buff(seconds: number) { stamina.buff = seconds; },
+    get inCave() { return !!cave; },
+    get caveBossAlive() { return cave?.bossAlive ?? false; },
     build, landAt, frame, resize, setQuality, save, setLook,
     civStage: 0,
     get quality() { return quality; },
     get canvas() { return renderer.domElement; },
     /** 主人公の位置（箱庭の単位）。生態系に「主人公がここにいる」と伝えるのに使う。 */
-    get unitPosition() { return player ? { x: toUnits(player.pos.x), z: toUnits(player.pos.z) } : undefined; },
+    get unitPosition() { return player && !cave ? { x: toUnits(player.pos.x), z: toUnits(player.pos.z) } : undefined; },
     get running() { return (player?.horizontalSpeed ?? 0) > TUNING.walk + .5; },
     get creatureCount() { return layer?.count ?? 0; },
     /** テスト用：主人公と地形の状態。 */
@@ -336,6 +430,17 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     /** テスト用：主人公を置く・崖を探す。 */
     test: {
       teleport(x: number, z: number) { if (climber) climber.active = false; player?.teleport(x, z); },
+      /** 洞窟の入口の前に立つ（テスト用）。 */
+      goEntrance() {
+        const e = world?.entrances()[0];
+        if (!e || !player || !cam) return undefined;
+        if (climber) climber.active = false;
+        player.teleport(e.x + Math.sin(e.yaw) * 1.5, e.z + Math.cos(e.yaw) * 1.5);
+        cam.setView(e.yaw); player.facing = e.yaw + Math.PI;
+        return e.key;
+      },
+      /** 洞窟の中で、ぬしの近くへ（テスト用）。 */
+      toBoss() { if (!cave || !caveP || !caveCam) return false; const c = cave.chamber; caveP.teleport(c.x - 3.5, c.z); caveP.facing = Math.PI / 2; caveCam.setView(-Math.PI / 2); return true; },
       /** 生き物のすぐそばに立つ（テスト用）。 */
       nearCreature(state: State, diet: 'plant' | 'meat' | 'any') {
         if (!player || !cam) return undefined;

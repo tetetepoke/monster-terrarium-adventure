@@ -9,6 +9,8 @@ import { validKit, type KitSave } from './adventure/kit';
 import type { Remains } from './adventure/remains';
 import type { WildSave } from './adventure/wildlife';
 import type { CivSave } from './adventure/civilization';
+import type { Quest } from './adventure/quests';
+import type { Entry } from './adventure/chronicle';
 
 export const PREFIX = 'mtAdventure.';
 export const SAVE_VERSION = 1;
@@ -29,6 +31,8 @@ export type AdventureSave = {
   wild?: WildSave;
   /** 文明（金属・文明の段階、届けた鉱石、この世界の人間としての生まれ）（Phase 5）。 */
   civ?: CivSave;
+  /** 冒険の記録：依頼・年代記・置いたたき火・踏破した洞窟（Phase 6）。 */
+  story?: { quests?: { active?: Quest[]; completed?: number }; chronicle?: Entry[]; lastSeen?: number; campfires?: { x: number; z: number }[]; cleared?: string[] };
 };
 
 const asWorld = (s: AdventureSave) => ({ version: 4 as const, seed: s.seed, settings: s.settings, born: s.born, saved: s.saved, state: s.state });

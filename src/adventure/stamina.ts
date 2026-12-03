@@ -15,6 +15,8 @@ export class Stamina {
   private idle = 0;
   /** 最後に満タンでなくなってからの時間（表示を出す・消すのに使う）。 */
   shownFor = 0;
+  /** 料理の効果：この時間（秒）のあいだ、消費が半分。 */
+  buff = 0;
 
   update(dt: number, effort: Effort, onGround: boolean) {
     if (effort === 'rest') {
@@ -22,8 +24,9 @@ export class Stamina {
       if (onGround && this.idle > RECOVER_DELAY) this.value = Math.min(STAMINA_MAX, this.value + RECOVER * dt * (this.exhausted ? .75 : 1));
     } else {
       this.idle = 0;
-      this.value = Math.max(0, this.value - DRAIN[effort] * dt);
+      this.value = Math.max(0, this.value - DRAIN[effort] * dt * (this.buff > 0 ? .5 : 1));
     }
+    this.buff = Math.max(0, this.buff - dt);
     if (this.value <= 0) this.exhausted = true;
     if (this.exhausted && this.value >= STAMINA_MAX) this.exhausted = false;
     this.shownFor = this.value < STAMINA_MAX ? 0 : this.shownFor + dt;

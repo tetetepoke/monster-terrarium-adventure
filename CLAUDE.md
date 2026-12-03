@@ -25,6 +25,7 @@ MONSTER TERRARIUM の世界（地形・生態系・進化）と、ELEMENT 118 �
 - 素材は `items.ts`、持ち物と装備は `kit.ts`、攻撃と採集は `combat.ts`、亡きがらは `remains.ts`、ポーチ画面は `pouch.ts`。武器の性能計算と3Dモデルは ELEMENT 118 の `craft.ts` をそのまま使う。
 - 生き物との関わり（狩り・反撃・手懐け・仲間・騎乗・繁殖・ぬし）は `wildlife.ts`。生態系のコードは変えず、個体の体力・行動・目的地を外から書き込む。体力が0の個体は生態系が次の計算で取り除く。
 - 人類と文明（8段階のゲーム用モデル・金属・文明）は `civilization.ts`、住人との会話と交換は `talk.ts`。1〜6段階は生態系から読み取り、7・8はこの作品の状態（届けた鉱石・交易）で進む。
+- 依頼は `quests.ts`（いまの生態系と集落から作る）、洞窟は `cave.ts`（入ると洞窟だけの小さな世界に切り替わる）、料理は `cook.ts`、年代記は `chronicle.ts`。
 - 崖登りは `src/adventure/climbing.ts`、スタミナは `stamina.ts`、地図は `minimap.ts`。ELEMENT 118 の移動制御は変えず、登っている間だけ外から位置と見た目を動かす。
 
 ## 確認

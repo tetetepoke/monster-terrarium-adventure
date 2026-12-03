@@ -44,6 +44,16 @@ export class HumanVisual implements CharacterVisual {
     this.swimming = state === 'Swim';
   }
 
+  private vest?: THREE.Mesh;
+  /** 防具の見た目（胴を覆う）。null で外す。 */
+  setArmor(color: number | null) {
+    this.vest?.removeFromParent(); this.vest = undefined;
+    if (color === null) return;
+    const s = this.root.scale.x;
+    this.vest = new THREE.Mesh(new THREE.CylinderGeometry(.27 / s, .3 / s, .5 / s, 9, 1, true), new THREE.MeshStandardMaterial({ color, roughness: .8, flatShading: true, side: THREE.DoubleSide }));
+    this.vest.position.y = 1.08 / s; this.vest.castShadow = true;
+    this.root.add(this.vest);
+  }
   setForm() { /* 主人公には変身がない */ }
   playAction() { return 0; }
 

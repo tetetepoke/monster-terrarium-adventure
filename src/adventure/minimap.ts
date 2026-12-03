@@ -44,7 +44,7 @@ export function minimap(box: HTMLElement) {
   }
 
   /** 主人公の位置（m）・向き（ラジアン）・カメラの向きで描き直す。 */
-  function update(state: State, px: number, pz: number, facing: number, camYaw: number) {
+  function update(state: State, px: number, pz: number, facing: number, camYaw: number, marks: { x: number; z: number }[] = []) {
     if (!ground) return;
     const ctx = small.getContext('2d')!;
     const W = small.width, mid = W / 2;
@@ -74,6 +74,9 @@ export function minimap(box: HTMLElement) {
       ctx.beginPath(); ctx.arc(toX(x), toY(z), 2.6, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
+    // 依頼の目印
+    ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+    for (const m of marks) { ctx.fillStyle = '#ffd66b'; ctx.strokeStyle = '#2a1d0c'; ctx.lineWidth = 3; ctx.strokeText('?', toX(m.x), toY(m.z) + 5); ctx.fillText('?', toX(m.x), toY(m.z) + 5); }
     // カメラの向いている範囲
     const ex = toX(px), ey = toY(pz);
     // カメラの前方は地図上で (-sin yaw, -cos yaw)。canvas の角度は +x から +y（南）回り。

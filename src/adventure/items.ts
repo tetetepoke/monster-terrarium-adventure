@@ -17,6 +17,7 @@ const materials: Mat[] = [
   { id: 'mta_plant', nameJa: '植物の繊維', hardness: 1, toughness: 3, flammability: 6, weak: { cut: 1 }, note: '茂みのつる。部品を結べる（皮ほど丈夫ではない）。' },
   { id: 'mta_copper', nameJa: '銅', hardness: 6, toughness: 7, flammability: 0, weak: { impact: .7, cut: .3 }, note: '集落の炉で鉱石から取り出した金属。石より丈夫で、刃にも柄の補強にもなる。' },
   { id: 'mta_iron', nameJa: '鉄', hardness: 8, toughness: 8, flammability: 0, weak: { impact: .6, cut: .2 }, note: '集落の炉で鉱石から取り出した硬い金属。鋭い刃と重い打撃に向く。' },
+  { id: 'mta_crystal', nameJa: '水晶', hardness: 7, toughness: 3, flammability: 0, weak: { impact: 1 }, note: '洞窟の奥で育つ透きとおった石。とても鋭いが、欠けやすい。' },
   { id: 'mta_food', nameJa: '食べ物', hardness: 1, toughness: 1, flammability: 3, weak: { cut: 1 }, note: '' },
   { id: 'mta_copper_ore', nameJa: '銅の鉱石', hardness: 4, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '緑がかった鉱石。金属にするには火と炉が要る。' },
   { id: 'mta_iron_ore', nameJa: '鉄の鉱石', hardness: 6, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '赤茶色の鉱石。金属にするには火と炉が要る。' },
@@ -36,6 +37,10 @@ export const MATERIAL_ITEMS: ItemDef[] = [
   { id: 'mta_feather', nameJa: '羽', mat: 'mta_feather', length: .3, mass: .02, edge: 0, point: 0, blunt: 0, color: 0xf0f0e8, visual: { proc: 'blade' } },
   { id: 'mta_copper_ingot', nameJa: '銅の地金', mat: 'mta_copper', length: .32, mass: .9, edge: .75, point: .7, blunt: .45, color: 0xc97a45, visual: { proc: 'blade' } },
   { id: 'mta_iron_ingot', nameJa: '鉄の地金', mat: 'mta_iron', length: .34, mass: 1.1, edge: .9, point: .8, blunt: .55, color: 0x9aa2a8, visual: { proc: 'blade' } },
+  { id: 'mta_crystal', nameJa: '水晶', mat: 'mta_crystal', length: .22, mass: .35, edge: 1, point: .95, blunt: 0, color: 0xcfe8ff, visual: { proc: 'crystal' } },
+  { id: 'mta_roast_berry', nameJa: '焼き木の実', mat: 'mta_food', length: .05, mass: .05, edge: 0, point: 0, blunt: 0, color: 0x9a3a22, visual: { proc: 'heavy' } },
+  { id: 'mta_stew', nameJa: '肉と木の実の煮込み', mat: 'mta_food', length: .2, mass: .6, edge: 0, point: 0, blunt: 0, color: 0xb0703a, visual: { proc: 'heavy' } },
+  { id: 'mta_campfire_kit', nameJa: 'たき火のもと', mat: 'mta_wood', length: .5, mass: 1.5, edge: 0, point: 0, blunt: 0, color: 0x8a6a44, visual: { proc: 'stick' } },
   { id: 'mta_meat', nameJa: '生肉', mat: 'mta_food', length: .2, mass: .5, edge: 0, point: 0, blunt: 0, color: 0xc0504a, visual: { proc: 'heavy' } },
   { id: 'mta_berry', nameJa: '木の実', mat: 'mta_food', length: .05, mass: .05, edge: 0, point: 0, blunt: 0, color: 0xd8402a, visual: { proc: 'heavy' } },
   { id: 'mta_cooked_meat', nameJa: '焼き肉', mat: 'mta_food', length: .2, mass: .4, edge: 0, point: 0, blunt: 0, color: 0x8a4a24, visual: { proc: 'heavy' } },
@@ -63,9 +68,12 @@ const NOTES: Record<string, string> = {
   mta_meat: '狩りや亡きがらから。肉食・雑食の生き物のえさになる。焼くと体力が回復する。',
   mta_berry: '茂みの実り。草食・雑食の生き物のえさになる。食べると少し回復する。',
   mta_cooked_meat: '火で焼いた肉。食べると体力がよく回復する。',
+  mta_roast_berry: '火であぶった木の実。食べると体力が少し回復する。',
+  mta_stew: '石の鍋でじっくり煮込んだ料理。体力がすべて回復し、しばらくスタミナが減りにくくなる。',
+  mta_campfire_kit: '好きな場所に置くと、たき火になる。たき火のそばで料理ができる。',
 };
 /** 食べると回復する量（体力）。 */
-export const FOOD: Record<string, number> = { mta_berry: 2, mta_cooked_meat: 8, mta_meat: 1 };
+export const FOOD: Record<string, number> = { mta_berry: 2, mta_cooked_meat: 8, mta_meat: 1, mta_roast_berry: 4, mta_stew: 99 };
 
 // ── 文明の段階で作れるものが増える ──
 // 主人公は人類なので、石・木・骨の道具はいつでも作れる。金属の部品は、世界の人類が金属を扱えるように
@@ -76,11 +84,27 @@ export const eraNames: Record<Era, string> = { stone: '石器', fire: '火を使
 export const METAL_ITEMS = ['mta_copper_ingot', 'mta_iron_ingot'];
 
 // ── 弓・矢・盾（ELEMENT 118 の製作にない道具。ここで定義する） ──
-export type Recipe = { id: 'bow' | 'arrows' | 'shield'; name: string; makes: number; needs: { any: string[]; n: number; label: string }[]; optional?: { any: string[]; label: string } };
+export type Recipe = { id: 'bow' | 'arrows' | 'shield' | 'pot' | 'basket' | 'campfire' | 'armor_hide' | 'armor_bone' | 'armor_metal'; name: string; makes: number; needs: { any: string[]; n: number; label: string }[]; optional?: { any: string[]; label: string } };
 export const RECIPES: Recipe[] = [
   { id: 'bow', name: '弓', makes: 1, needs: [{ any: ['mta_branch'], n: 1, label: '木の枝' }, { any: ['mta_plant_fiber', 'mta_hide'], n: 1, label: '弦（植物の繊維か皮）' }] },
   { id: 'arrows', name: '矢 ×5', makes: 5, needs: [{ any: ['mta_branch'], n: 1, label: '木の枝' }, { any: ['mta_flint', 'mta_fang', 'mta_bone'], n: 1, label: '矢じり（鋭い石・牙・骨）' }], optional: { any: ['mta_feather'], label: '羽（あるとまっすぐ飛ぶ）' } },
   { id: 'shield', name: '盾', makes: 1, needs: [{ any: ['mta_branch'], n: 2, label: '木の枝 ×2' }, { any: ['mta_hide', 'mta_plant_fiber'], n: 1, label: '結ぶもの（皮か植物の繊維）' }], optional: { any: ['mta_long_bone', 'mta_bone'], label: '骨（あると丈夫になる）' } },
+  { id: 'campfire', name: 'たき火のもと', makes: 1, needs: [{ any: ['mta_branch'], n: 3, label: '木の枝 ×3' }, { any: ['mta_flint'], n: 1, label: '鋭い石（火打ち石）' }] },
+  { id: 'pot', name: '石の鍋（調理器具）', makes: 1, needs: [{ any: ['mta_rock'], n: 2, label: '重い石 ×2' }, { any: ['mta_flint'], n: 1, label: '鋭い石（くりぬく）' }] },
+  { id: 'basket', name: 'かご（採集道具）', makes: 1, needs: [{ any: ['mta_plant_fiber'], n: 4, label: '植物の繊維 ×4' }] },
+  { id: 'armor_hide', name: '皮の服（防具）', makes: 1, needs: [{ any: ['mta_hide'], n: 2, label: '皮 ×2' }, { any: ['mta_plant_fiber'], n: 1, label: '植物の繊維' }] },
+  { id: 'armor_bone', name: '骨の鎧（防具）', makes: 1, needs: [{ any: ['mta_bone', 'mta_long_bone'], n: 3, label: '骨 ×3' }, { any: ['mta_hide'], n: 1, label: '皮' }] },
+  { id: 'armor_metal', name: '金属の胸当て（防具）', makes: 1, needs: [{ any: ['mta_iron_ingot'], n: 1, label: '鉄の地金' }, { any: ['mta_copper_ingot'], n: 1, label: '銅の地金' }, { any: ['mta_hide'], n: 1, label: '皮' }] },
+];
+/** 防具の守りの値と色。 */
+export const ARMORS: Record<string, { name: string; defense: number; color: number }> = {
+  armor_hide: { name: '皮の服', defense: 2, color: 0x9a6b45 }, armor_bone: { name: '骨の鎧', defense: 4, color: 0xe2d6bb }, armor_metal: { name: '金属の胸当て', defense: 7, color: 0x9aa2a8 },
+};
+/** 料理（たき火のそばで）。 */
+export const DISHES: { id: string; needs: [string, number][]; pot?: boolean; note: string }[] = [
+  { id: 'mta_cooked_meat', needs: [['mta_meat', 1]], note: '体力が8回復' },
+  { id: 'mta_roast_berry', needs: [['mta_berry', 2]], note: '体力が4回復' },
+  { id: 'mta_stew', needs: [['mta_meat', 1], ['mta_berry', 2]], pot: true, note: '体力がすべて回復＋しばらくスタミナが減りにくい（石の鍋が必要）' },
 ];
 
 export function bowMesh() {

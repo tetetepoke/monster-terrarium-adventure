@@ -41,6 +41,8 @@ export class Wildlife {
   private bossAt = -Infinity;
   private seed = 0;
   onChange: () => void = () => {};
+  /** 主人公（や仲間）が生き物を倒したとき。 */
+  onKill: (c: Creature, boss: boolean) => void = () => {};
 
   setSeed(seed: number) { this.seed = seed; }
   nameOf(c: Creature) { return this.bonds.get(c.id)?.name ?? personName(c.id, this.seed); }
@@ -68,7 +70,7 @@ export class Wildlife {
     // 気の荒い個体・肉食・ぬしは向かってくる。ほかは逃げる。
     if (c.genes.diet === 'meat' || c.genes.aggression > .5 || boss) this.hostile.set(c.id, performance.now() + 20000);
     else { c.memory.danger = { x: from.x / S, z: from.z / S }; c.stress = Math.max(c.stress, .9); c.rethink = 0; }
-    if (c.health <= 0) { c.health = 0; this.hostile.delete(c.id); return true; }
+    if (c.health <= 0) { c.health = 0; this.hostile.delete(c.id); this.onKill(c, boss); return true; }
     return false;
   }
 

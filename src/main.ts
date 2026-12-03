@@ -18,6 +18,10 @@ import { pouch } from './adventure/pouch';
 import { Wildlife } from './adventure/wildlife';
 import { Civilization, STAGES, STAGE_NOTE, seedAncestors, isHumanCreature, homeOf } from './adventure/civilization';
 import { talk } from './adventure/talk';
+import { Quests } from './adventure/quests';
+import { Chronicle } from './adventure/chronicle';
+import { cooking } from './adventure/cook';
+import { HORIZONTAL } from './adventure/scale';
 import { archetype } from './mt/bestiary';
 import { loadSave, writeSave, type AdventureSave, type Mode } from './save';
 
@@ -49,10 +53,26 @@ const kit = new Kit();
 const remains = new RemainsTracker();
 const wild = new Wildlife();
 const adventure = adventureMode(adventureHost, kit, wild, (t) => notice(t, 3200), { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), attack: $('attack-button'), action: $('action-button'), map: $('minimap'), stamina: $('stamina'), hearts: $('hearts'), foe: $('foe'), hurt: $('hurt') });
-const bag = pouch($('pouch'), kit, wild, () => sim?.state, (t) => notice(t, 3200));
+const quests = new Quests();
+const chronicle = new Chronicle();
+let cleared: string[] = [];
+const deed = (text: string) => { if (sim && world) chronicle.add(sim.state, world.settings, text, true); };
+const bag = pouch($('pouch'), kit, wild, () => sim?.state, (t) => notice(t, 3200), {
+  quests, chronicle,
+  offers: () => sim && world ? quests.offers(sim.state, civ, world.seed) : [],
+  place: () => !!adventure.placeCampfire(),
+  eat: (id) => { if (id === 'mta_stew') { adventure.buff(180); notice('体の芯から温まった。しばらくスタミナが減りにくい', 4000); } },
+  player: () => { const p = adventure.unitPosition; return p ? { x: p.x * HORIZONTAL, z: p.z * HORIZONTAL } : undefined; },
+});
+const cook = cooking($('talk'), kit, (t) => notice(t, 3200));
+adventure.onCook = () => cook.show();
+adventure.isCleared = (key) => cleared.includes(key);
+adventure.onCaveCleared = (key) => { if (!cleared.includes(key)) cleared.push(key); deed('洞窟の奥で「洞窟のぬし」を倒し、洞窟を踏破した。'); void persist(); };
+wild.onKill = (c, boss) => { if (boss) deed(`${archetype(c.genes.form)?.name ?? '生き物'}のぬし「${wild.nameOf(c)}」を倒した。`); };
+let tamedSeen = -1;
 const civ = new Civilization();
-civ.onAdvance = (stage) => notice(`この世界の人類は「${STAGES[stage]}」になった（${stage}段階目）`, 7000);
-const chat = talk($('talk'), kit, civ, () => world?.seed ?? 0, (t) => notice(t, 3600));
+civ.onAdvance = (stage) => { notice(`この世界の人類は「${STAGES[stage]}」になった（${stage}段階目）`, 7000); deed(`この世界の人類は「${STAGES[stage]}」になった。`); };
+const chat = talk($('talk'), kit, civ, () => world?.seed ?? 0, (t) => notice(t, 3600), quests, (text) => deed(text));
 adventure.onTalk = (state, c) => chat.show(state, c);
 const humanButton = $<HTMLButtonElement>('human-button');
 humanButton.addEventListener('click', () => becomeHuman());
@@ -69,6 +89,7 @@ function becomeHuman() {
   const town = homeOf(sim.state, one);
   if (mode === 'terrarium') switchMode(town ? { x: town.x + .7, z: town.z + .5 } : { x: one.x + .5, z: one.z + .5 });
   const kind = archetype(one.genes.form)?.name ?? '人';
+  deed(`この世界の人類の一人として生まれ、冒険を始めた。`);
   setTimeout(() => notice(`あなたは${sim!.state.species.find((s) => s.id === one.species)?.name ?? ''}（${kind}）の一人として、この世界に生まれた`, 6500), 600);
   humanButton.hidden = true;
   void persist();
@@ -81,7 +102,7 @@ const qualityNames = { low: '低', mid: '中', high: '高' } as const;
 
 function snapshot(): AdventureSave | undefined {
   if (!world || !sim) return undefined;
-  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list, wild: wild.save(), civ: civ.s };
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list, wild: wild.save(), civ: civ.s, story: { quests: quests.save(), chronicle: chronicle.list, lastSeen: chronicle.lastSeen, campfires: adventure.campfires, cleared } };
 }
 let saving = false;
 async function persist() {
@@ -99,6 +120,9 @@ function assemble(save: AdventureSave) {
   kit.load(save.kit);
   wild.load(save.wild);
   civ.load(save.civ);
+  quests.load(save.story?.quests); chronicle.load(save.story?.chronicle, save.story?.lastSeen);
+  adventure.campfires = Array.isArray(save.story?.campfires) ? save.story!.campfires : []; cleared = Array.isArray(save.story?.cleared) ? save.story!.cleared : [];
+  tamedSeen = -1;
   if (civ.s.origin) adventure.setLook(civ.s.origin.form, civ.s.origin.hue);
   remains.load(save.remains); remains.reset();
   landedBefore = Boolean(save.player);
@@ -129,7 +153,7 @@ function showMode(next: Mode) {
   terrariumHost.hidden = adv; adventureHost.hidden = !adv;
   controls.hidden = !adv;
   speedButton.hidden = adv; guideButton.hidden = adv; pouchButton.hidden = !adv;
-  if (!adv) { bag.hide(); chat.hide(); }
+  if (!adv) { bag.hide(); chat.hide(); cook.hide(); }
   modeButton.textContent = adv ? '空へ戻る' : '地上へ降りる';
   window.dispatchEvent(new Event('resize'));
   adventure.resize();
@@ -149,6 +173,7 @@ let hintTimer = 0;
 /** モードの切り替え：画面を一瞬暗くして入れ替える。世界はそのまま動き続ける。 */
 function switchMode(landing?: { x: number; z: number }) {
   if (!sim || switching || catching) return;
+  if (adventure.inCave) { notice('洞窟の中からは空へ戻れない。入口から外へ出よう'); return; }
   switching = true;
   fade.classList.add('on');
   setTimeout(() => {
@@ -248,7 +273,7 @@ function frame(now: number) {
   if (document.hidden) { endFrame(); return; }
   if (now - hudAt > 700) { hudAt = now; updateHud(); }
   if (!sim || !world) { terrarium.draw(now, .94); endFrame(); return; }
-  if (input.codex) { bag.hide(); chat.hide(); switchMode(); }
+  if (input.codex && !adventure.inCave) { bag.hide(); chat.hide(); cook.hide(); switchMode(); }
   if (input.menu) togglePouch();
   if (catching) {
     // 閉じていた間の時間を早送りする（テラリウムと同じ、1フレームあたり約25ミリ秒ぶん）。
@@ -275,11 +300,18 @@ function frame(now: number) {
   }
   regrow();
   if (now - remainsAt > 1000) {
-    remainsAt = now; remains.update(sim.state); civ.update(sim.state);
+    remainsAt = now; remains.update(sim.state); civ.update(sim.state); chronicle.update(sim.state, world.settings);
+    // 依頼の達成と、仲間になった生き物の記録
+    const pos = adventure.unitPosition;
+    if (pos) for (const q of quests.check(sim.state, kit, civ, { x: pos.x * HORIZONTAL, z: pos.z * HORIZONTAL })) { notice(`依頼「${q.title}」を果たした！`, 5000); deed(`依頼「${q.title}」を果たした。`); }
+    adventure.questMarks = quests.active.filter((q) => q.spot).map((q) => ({ x: q.spot!.x * HORIZONTAL, z: q.spot!.z * HORIZONTAL }));
+    const tamedNow = [...wild.bonds.values()].filter((b) => b.tamed);
+    if (tamedSeen >= 0 && tamedNow.length > tamedSeen) deed(`「${tamedNow.at(-1)!.name}」が仲間になった。`);
+    tamedSeen = tamedNow.length;
     adventure.civStage = civ.stage(sim.state);
     humanButton.hidden = mode !== 'terrarium' || !!civ.s.origin || adventure.civStage < 2;
   }
-  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open || chat.open);
+  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open || chat.open || cook.open);
   else terrarium.draw(now, daylight);
   endFrame();
 }
@@ -305,7 +337,7 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.t
 // テスト用の窓口（?test のときだけ）。
 if (location.search.includes('test')) {
   (window as unknown as { __mta: unknown }).__mta = {
-    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, civ, chat, becomeHuman, get state() { return sim?.state; },
+    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, civ, chat, becomeHuman, quests, chronicle, cook, get state() { return sim?.state; },
     async save() { await persist(); },
   };
 }

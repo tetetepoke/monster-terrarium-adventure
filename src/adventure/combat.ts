@@ -14,6 +14,7 @@ import type { Target } from './world-view';
 import { arrowMesh, bowMesh, shieldMesh } from './items';
 import { HORIZONTAL as S } from './scale';
 import type { Wildlife } from './wildlife';
+import type { CaveFoe } from './cave';
 import { archetype } from '../mt/bestiary';
 
 type Stock = { left: number; next: number };
@@ -24,7 +25,7 @@ const HARDNESS = { tree: 2, rock: 5, ore: 6 } as const;
 
 export type HitReport = (text: string) => void;
 
-export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, say: HitReport, wild: Wildlife) {
+export function combat(scene: THREE.Scene, kit: Kit, ground: Pick<AdventureGround, 'heightAt'>, say: HitReport, wild: Wildlife, foes: () => CaveFoe[] = () => [], onFoeDown: (f: CaveFoe) => void = () => {}) {
   const stocks = new Map<string, Stock>();
   const hand = new THREE.Group(), left = new THREE.Group();
   scene.add(hand, left);
@@ -64,7 +65,8 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
   function harvest(t: Target, w: Tool | null) {
     const s = stockOf(t);
     const cut = w?.stats.cut ?? 0, impact = w?.stats.impact ?? .6;
-    if (t.kind === 'ore' && impact < 2) { say('硬くて欠けない。ハンマーのような、叩く力の強い道具が必要です'); return; }
+    if (t.kind === 'ore' && t.ore === 'crystal' && !w) { say('素手では割れない。道具で叩こう'); return; }
+    if (t.kind === 'ore' && t.ore !== 'crystal' && impact < 2) { say('硬くて欠けない。ハンマーのような、叩く力の強い道具が必要です'); return; }
     if (s.left <= 0) { say(t.kind === 'tree' ? 'この木からは、しばらく枝が取れない' : 'ここからは、しばらく何も取れない'); return; }
     let got: string[] = [];
     if (t.kind === 'tree') {
@@ -74,7 +76,7 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
     } else if (t.kind === 'rock') {
       const chance = impact >= 2 ? .9 : w ? .6 : .45;
       if (Math.random() < chance) got = [Math.random() < .55 ? 'mta_flint' : 'mta_rock'];
-    } else got = [t.ore === 'copper' ? 'mta_copper_ore' : 'mta_iron_ore'];
+    } else got = [t.ore === 'copper' ? 'mta_copper_ore' : t.ore === 'crystal' ? 'mta_crystal' : 'mta_iron_ore'];
     if (w) {
       const broke = kit.wear(HARDNESS[t.kind]);
       if (broke) say(`${broke}が壊れた`);
@@ -82,12 +84,19 @@ export function combat(scene: THREE.Scene, kit: Kit, ground: AdventureGround, sa
     if (!got.length) { say(t.kind === 'tree' ? '枝は落ちてこなかった' : '小さなかけらしか取れなかった'); return; }
     take(t);
     for (const id of got) kit.add(id);
-    const names = got.map((id) => ({ mta_branch: '木の枝', mta_flint: '鋭い石', mta_rock: '重い石', mta_copper_ore: '銅の鉱石', mta_iron_ore: '鉄の鉱石' } as Record<string, string>)[id]);
+    const names = got.map((id) => ({ mta_branch: '木の枝', mta_flint: '鋭い石', mta_rock: '重い石', mta_copper_ore: '銅の鉱石', mta_iron_ore: '鉄の鉱石', mta_crystal: '水晶' } as Record<string, string>)[id]);
     say(`${names.join('・')}を手に入れた`);
   }
 
   /** 生き物に当たったか調べ、当たれば体力を減らす。 */
   function strike(state: State, cx: number, cz: number, from: { x: number; z: number }, power: number) {
+    const foe = foes().find((f) => f.alive && Math.hypot(f.x - cx, f.z - cz) < f.r + .8);
+    if (foe) {
+      const down = foe.hit(power);
+      say(down ? `${foe.name}を倒した！` : `${foe.name}に当たった（${Math.round(power)}）`);
+      if (down) onFoeDown(foe);
+      return true;
+    }
     const c = state.creatures.find((k) => k.health > 0 && !k.flying && Math.hypot(k.x * S - cx, k.z * S - cz) < bodyRadius(k.genes) + .6);
     if (!c) return false;
     if (wild.tamed(c.id)) { say(`「${wild.nameOf(c)}」は仲間だ`); return true; }

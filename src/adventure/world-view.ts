@@ -36,7 +36,7 @@ const palettes = [
 
 type Sway = { value: number };
 /** 叩いたり拾ったりできるもの（地上の座標、m）。 */
-export type Target = { key: string; kind: 'tree' | 'rock' | 'ore'; x: number; z: number; y: number; r: number; top: number; ore?: 'copper' | 'iron' };
+export type Target = { key: string; kind: 'tree' | 'rock' | 'ore'; x: number; z: number; y: number; r: number; top: number; ore?: 'copper' | 'iron' | 'crystal' };
 export type RemainsView = { x: number; z: number; size: number };
 function swaying(mat: THREE.MeshStandardMaterial, time: Sway, amount: number) {
   mat.onBeforeCompile = (shader) => {
@@ -215,6 +215,44 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   oreMesh.count = on; veinMesh.count = vn;
   oreMesh.castShadow = oreMesh.receiveShadow = veinMesh.castShadow = true;
   scene.add(oreMesh, veinMesh);
+
+  // ── 洞窟の入口（崖のふもとの天然の洞窟と、生き物が丘に掘った洞穴） ──
+  type Entrance = { key: string; x: number; z: number; y: number; yaw: number };
+  const natural: Entrance[] = [];
+  for (let tries = 0; tries < 3000 && natural.length < 2; tries++) {
+    const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * ground.shoreRadius * .85;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (ground.cliffAt(x, z) < .7) continue;
+    const e = .6, gx = ground.heightAt(x + e, z) - ground.heightAt(x - e, z), gz = ground.heightAt(x, z + e) - ground.heightAt(x, z - e), l = Math.hypot(gx, gz) || 1;
+    const bx = x - gx / l * 2.2, bz = z - gz / l * 2.2;
+    if (ground.waterAt(bx, bz) !== null || ground.cliffAt(bx, bz) > .3 || natural.some((n) => Math.hypot(n.x - bx, n.z - bz) < 60)) continue;
+    natural.push({ key: `cave-n${natural.length}`, x: bx, z: bz, y: ground.heightAt(bx, bz), yaw: Math.atan2(-gx / l, -gz / l) });
+  }
+  const archGeo = keep(new THREE.CylinderGeometry(1.7, 1.7, .6, 16, 1, false, -Math.PI / 2, Math.PI));
+  const darkMat = keep(new THREE.MeshBasicMaterial({ color: 0x050606 }));
+  const archStone = keep(new THREE.TorusGeometry(1.85, .35, 5, 14, Math.PI));
+  const stoneMat = keep(new THREE.MeshStandardMaterial({ color: 0x6a6660, roughness: 1, flatShading: true }));
+  const entranceGroup = new THREE.Group(); scene.add(entranceGroup);
+  let entrancesShown = '';
+  let entrances: Entrance[] = [];
+  function drawEntrances(state: State) {
+    const dug = (state.caves ?? []).filter((c) => c.progress >= 1).map((c) => {
+      const x = c.x * S, z = c.z * S;
+      return { key: `cave-d${c.id}`, x, z, y: ground.heightAt(x, z), yaw: c.yaw };
+    });
+    const list = [...natural, ...dug];
+    const k = list.map((e) => e.key).join(',');
+    if (k === entrancesShown) return;
+    entrancesShown = k; entrances = list;
+    entranceGroup.clear();
+    for (const e of list) {
+      const g = new THREE.Group();
+      const hole = new THREE.Mesh(archGeo, darkMat); hole.rotation.x = Math.PI / 2; hole.rotation.z = Math.PI; hole.position.y = 0; g.add(hole);
+      const ring = new THREE.Mesh(archStone, stoneMat); ring.position.set(0, 0, .25); g.add(ring);
+      g.position.set(e.x, e.y - .05, e.z); g.rotation.y = e.yaw;
+      entranceGroup.add(g);
+    }
+  }
 
   // ── 生き物の亡きがら（骨）。自然に死んだ生き物が残し、素材になる ──
   const boneMat = keep(new THREE.MeshStandardMaterial({ color: 0xe6dcc4, roughness: .8 }));
@@ -473,20 +511,43 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
     groundMat.color.setScalar(1).lerp(new THREE.Color(0xd8e4ea), (env?.snowCover ?? 0) * .5);
   }
 
+  // ── たき火（主人公が置いたもの） ──
+  const logMesh = new THREE.InstancedMesh(keep(new THREE.CylinderGeometry(.09, .09, 1.1, 6)), keep(new THREE.MeshStandardMaterial({ color: 0x5a3e26, roughness: 1 })), 24);
+  const flameMat = keep(new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: .9 }));
+  const flameMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(.35, 1, 6)), flameMat, 6);
+  logMesh.count = flameMesh.count = 0; scene.add(logMesh, flameMesh);
+  const fireLights = [0, 1].map(() => { const l = new THREE.PointLight(0xff9a4a, 0, 14, 1.6); scene.add(l); return l; });
+  function drawFires(list: { x: number; z: number }[], t: number, focus: THREE.Vector3) {
+    let k = 0;
+    list.forEach((f, i) => {
+      const y = ground.heightAt(f.x, f.z);
+      for (let j = 0; j < 4; j++) { dummy.position.set(f.x, y + .12, f.z); dummy.rotation.set(Math.PI / 2, 0, j * Math.PI / 4); dummy.scale.setScalar(1); dummy.updateMatrix(); logMesh.setMatrixAt(k++, dummy.matrix); }
+      dummy.position.set(f.x, y + .5 + Math.sin(t * 9 + i) * .04, f.z); dummy.rotation.set(0, t * 2, 0); dummy.scale.set(1, .9 + Math.sin(t * 13 + i) * .15, 1); dummy.updateMatrix(); flameMesh.setMatrixAt(i, dummy.matrix);
+    });
+    logMesh.count = k; flameMesh.count = list.length;
+    logMesh.instanceMatrix.needsUpdate = flameMesh.instanceMatrix.needsUpdate = true;
+    const near = [...list].sort((a, b) => Math.hypot(a.x - focus.x, a.z - focus.z) - Math.hypot(b.x - focus.x, b.z - focus.z));
+    fireLights.forEach((l, i) => { const f = near[i]; l.intensity = f ? 12 + Math.sin(t * 11 + i) * 2 : 0; if (f) l.position.set(f.x, ground.heightAt(f.x, f.z) + 1.2, f.z); });
+  }
+
   let lastSlow = -Infinity;
   return {
     sun,
     /** 叩いて素材を取れるもの（木・岩・鉱石）。 */
     targets() { return [...treeTargets, ...rockTargets, ...oreTargets]; },
     drawRemains,
-    update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3, civStage = 0) {
+    /** 洞窟の入口。 */
+    entrances() { return entrances; },
+    update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3, civStage = 0, fires: { x: number; z: number }[] = []) {
       time.value = nowSec;
+      drawFires(fires, nowSec, focus);
       updateSky(light, env, focus);
       if (nowSec - lastSlow > 1.5) {
         lastSlow = nowSec;
         drawTrees(state, env);
         drawFood(state);
         drawHomes(state);
+        drawEntrances(state);
         drawCivilization(state, civStage);
       }
     },

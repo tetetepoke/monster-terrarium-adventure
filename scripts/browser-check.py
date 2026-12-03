@@ -118,6 +118,33 @@ with sync_playwright() as p:
         page.screenshot(path='shots/15-talk.png')
         if talked: page.click('#talk [data-close]')
     stage = page.evaluate('window.__mta.adventure.civStage')
+    # Phase 6：たき火と料理・洞窟・依頼・記録
+    page.evaluate("(()=>{const k=window.__mta.kit; k.add('mta_branch',3); k.add('mta_flint',2); k.add('mta_meat',2);})()")
+    page.keyboard.press('KeyI'); time.sleep(.5); page.click('[data-tab=craft]'); time.sleep(.5)
+    page.click('[data-make=campfire]'); time.sleep(.3); page.click('[data-tab=items]'); time.sleep(.5)
+    page.click('[data-item=mta_campfire_kit]'); time.sleep(.3)
+    page.click('#pouchNote button:last-child'); time.sleep(.6)
+    page.keyboard.press('KeyE'); time.sleep(.6)
+    cooked = False
+    if page.evaluate("!document.querySelector('#talk').hidden && !!document.querySelector('.cook-panel')"):
+        page.click('[data-dish="0"]'); time.sleep(.3)
+        page.screenshot(path='shots/16-cook.png')
+        page.click('#talk [data-close]')
+        cooked = page.evaluate("window.__mta.kit.count('mta_cooked_meat') > 0")
+    cave = None
+    if page.evaluate('window.__mta.adventure.test.goEntrance()'):
+        time.sleep(.5); page.keyboard.press('KeyE'); time.sleep(1.2)
+        inside = page.evaluate('window.__mta.adventure.inCave')
+        page.screenshot(path='shots/17-cave.png')
+        page.evaluate('window.__mta.adventure.test.toBoss()'); time.sleep(1.2)
+        for _ in range(4): page.keyboard.press('KeyF'); time.sleep(.6)
+        page.screenshot(path='shots/18-cave-boss.png')
+        cave = {'inside': inside, 'boss': page.evaluate('window.__mta.adventure.caveBossAlive')}
+    page.keyboard.press('KeyI'); time.sleep(.5); page.click('[data-tab=quests]'); time.sleep(.5)
+    page.screenshot(path='shots/19-quests.png'); page.click('[data-tab=story]'); time.sleep(.4)
+    page.screenshot(path='shots/20-story.png'); page.click('[data-close]'); time.sleep(.3)
+    if page.evaluate('window.__mta.adventure.inCave'):
+        page.evaluate("window.__mta.adventure.test.teleport(0,0)") if False else None
     # 地図を広げる
     page.click('#minimap'); time.sleep(.6)
     page.screenshot(path='shots/7-map.png')
@@ -137,9 +164,9 @@ with sync_playwright() as p:
     again = page.evaluate('({mode: window.__mta.mode, pop: window.__mta.state?.creatures.length})')
     browser.close()
 
-print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'gather': gather, 'crafted': crafted, 'arrows_after_shot': shot, 'tame': tame, 'hearts': hearts, 'talked': talked, 'stage': stage, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
+print(json.dumps({'start': start, 'moved': moved, 'run': run, 'climb': climb, 'river': river, 'gather': gather, 'crafted': crafted, 'arrows_after_shot': shot, 'tame': tame, 'hearts': hearts, 'talked': talked, 'stage': stage, 'cooked': cooked, 'cave': cave, 'creatures': info, 'storage': keys, 'reload': again}, ensure_ascii=False, indent=1))
 dist = ((moved['x'] - start['x']) ** 2 + (moved['z'] - start['z']) ** 2) ** .5
 print('walked', round(dist, 1), 'm; penetration', moved['penetration'])
 print('errors', errors)
-ok = talked and stage >= 2 and hearts == 5 and (tame is None or any(t['tamed'] for t in tame)) and len(crafted['tools']) >= 1 and crafted['bow'] and shot == crafted['arrows'] - 1 and (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
+ok = cooked and (cave is None or cave['inside']) and talked and stage >= 2 and hearts == 5 and (tame is None or any(t['tamed'] for t in tame)) and len(crafted['tools']) >= 1 and crafted['bow'] and shot == crafted['arrows'] - 1 and (climb is None or (climb['during'] and climb['during_y'] > climb['before_y'] + .5)) and run['stamina'] < 100 and dist > 5 and moved['penetration'] < .05 and not errors and all(n.startswith('mtAdventure.') for n in keys['dbs']) and again['pop']
 sys.exit(0 if ok else 1)

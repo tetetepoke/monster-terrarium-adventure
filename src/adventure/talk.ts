@@ -7,6 +7,7 @@ import { personName } from '../mt/species';
 import { STAGES, homeOf, type Civilization } from './civilization';
 import { itemName } from './items';
 import type { Kit } from './kit';
+import { rewardText, type Quests } from './quests';
 
 export type Trade = { give: [string, number][]; get: [string, number][]; stage: number };
 export const TRADES: Trade[] = [
@@ -23,7 +24,7 @@ const ORES = ['mta_copper_ore', 'mta_iron_ore'];
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const list = (xs: [string, number][]) => xs.map(([id, n]) => `${itemName(id)}×${n}`).join('・');
 
-export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () => number, say: (t: string) => void, extra: (state: State, c: Creature) => string[] = () => []) {
+export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () => number, say: (t: string) => void, quests?: Quests, onQuest: (text: string) => void = () => {}) {
   let open = false;
   function hide() { open = false; root.hidden = true; }
 
@@ -51,7 +52,6 @@ export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () =>
     if (st >= 5 && civ.s.metalAt === undefined) out.push(speaks ? `山の崖のふもとに、色のついた石があるらしい。火で溶かせば、硬い道具になるかもしれない……。${civ.oresNeeded}つあれば試せる。` : '（色のついた石を描いて、火のそばで叩くまねをした）');
     if (st >= 7 && civ.s.civAt === undefined) out.push('炉の火が絶えない。交易が増えれば、集落はもっと大きくなる。');
     if (st >= 8) out.push('となりの集落とも道でつながった。ここはもう、ひとつの「国」だ。');
-    out.push(...extra(state, c));
     return out;
   }
 
@@ -64,6 +64,10 @@ export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () =>
     const trades = TRADES.filter((t) => t.stage <= st);
     const ores = ORES.reduce((n, id) => n + kit.count(id), 0);
     const canDeliver = st >= 5 && civ.s.metalAt === undefined && ores > 0;
+    // 困りごと（この集落からの依頼）と、届け物の依頼
+    const offers = town && quests ? quests.offers(state, civ, seed(), town.id) : [];
+    const handIns = quests ? quests.active.filter((q) => q.town === town?.id && q.need) : [];
+    const questHtml = quests && (offers.length || handIns.length) ? `<h4>困りごと</h4><ul class="talk-trades">${handIns.map((q, i) => `<li><span>【受けている】${esc(q.title)}<br><small>${esc(q.need!.map(([id, n]) => `${itemName(id)}×${n}`).join('・'))}を渡す</small></span><button type="button" data-hand="${i}" ${q.need!.every(([id, n]) => kit.count(id) >= n) ? '' : 'disabled'}>渡す</button></li>`).join('')}${offers.map((q, i) => `<li><span>${esc(q.title)}<br><small>${esc(q.detail)}（お礼：${esc(rewardText(q))}）</small></span><button type="button" data-accept="${i}">引き受ける</button></li>`).join('')}</ul>` : '';
     root.hidden = false;
     root.innerHTML = `<div class="talk-panel" role="dialog" aria-label="会話">
       <header><b>${esc(name)}</b><span>${esc(kind)}${town ? '・集落の住人' : ''}　この世界の人類：${st}段階目「${STAGES[st]}」</span><button type="button" data-close>さようなら</button></header>
@@ -73,6 +77,7 @@ export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () =>
         const ok = t.give.every(([id, n]) => kit.count(id) >= n);
         return `<li><span>${esc(list(t.give))} → <b>${esc(list(t.get))}</b></span><button type="button" data-trade="${i}" ${ok ? '' : 'disabled'}>交換する</button></li>`;
       }).join('')}</ul>` : '<p class="note">（まだ物の交換という考えがないようだ）</p>'}
+      ${questHtml}
     </div>`;
     root.querySelector<HTMLButtonElement>('[data-close]')!.onclick = hide;
     root.querySelectorAll<HTMLButtonElement>('[data-trade]').forEach((b) => (b.onclick = () => {
@@ -84,6 +89,16 @@ export function talk(root: HTMLElement, kit: Kit, civ: Civilization, seed: () =>
       // 食べ物を渡すと集落の蓄えが増える（生態系の集落にも届く）。
       if (town && t.give.some(([id]) => id === 'mta_meat' || id === 'mta_berry')) town.store = Math.min(1, (town.store ?? 0) + .15);
       say(`${list(t.give)}を${list(t.get)}と交換した`);
+      show(state, c);
+    }));
+    root.querySelectorAll<HTMLButtonElement>('[data-accept]').forEach((b) => (b.onclick = () => {
+      const q = offers[Number(b.dataset.accept)];
+      if (quests!.accept(q)) { say(`依頼「${q.title}」を引き受けた（ポーチの「依頼」で確かめられる）`); onQuest(`依頼「${q.title}」を引き受けた。`); } else say('これ以上は引き受けられない（5つまで）');
+      show(state, c);
+    }));
+    root.querySelectorAll<HTMLButtonElement>('[data-hand]').forEach((b) => (b.onclick = () => {
+      const q = handIns[Number(b.dataset.hand)];
+      if (quests!.hand(q, kit)) say(`「${q.title}」の品を渡した`);
       show(state, c);
     }));
     const d = root.querySelector<HTMLButtonElement>('[data-deliver]');

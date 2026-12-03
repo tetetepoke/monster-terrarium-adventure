@@ -204,6 +204,59 @@ try {
     assert.equal(civ.stage(sim.state), 8, '文明');
   });
 
+  const { Quests } = await server.ssrLoadModule('/src/adventure/quests.ts');
+  const { Chronicle } = await server.ssrLoadModule('/src/adventure/chronicle.ts');
+  const { buildCave } = await server.ssrLoadModule('/src/adventure/cave.ts');
+  const { DISHES, ARMORS } = await server.ssrLoadModule('/src/adventure/items.ts');
+
+  await test('依頼：集落の状況から生まれ、届け物で果たせる', () => {
+    const seed = 31, settings = preset(0, seed), land = terrain(seed, settings);
+    const sim = ecosystem(seed, land, settings);
+    seedAncestors(sim.state, seed);
+    const human = sim.state.species.at(-1); human.tools = 1; human.cooking = 2;
+    const member = sim.state.creatures.find((c) => c.species === human.id);
+    sim.state.settlements = [{ id: 7, x: member.x, z: member.z, species: human.id, founded: 0, store: .1 }];
+    const civ = new Civilization(), quests = new Quests(), kit = new Kit();
+    const offers = quests.offers(sim.state, civ, seed, 7);
+    const food = offers.find((q) => q.kind === 'food');
+    assert.ok(food, '蓄えが少ないと食料の依頼'); assert.ok(offers.some((q) => q.kind === 'build'));
+    assert.ok(quests.accept(food));
+    assert.equal(quests.hand(food, kit), false, '品がないと渡せない');
+    kit.add('mta_berry', 4);
+    assert.ok(quests.hand(food, kit));
+    const done = quests.check(sim.state, kit, civ, { x: 0, z: 0 });
+    assert.equal(done.length, 1); assert.ok(sim.state.settlements[0].store > .1, '集落の蓄えが増える');
+  });
+
+  await test('洞窟：通路の中は床と天井があり、壁の外は通れない。ぬしは倒せる', () => {
+    const cave = buildCave('cave-test', false, 'low');
+    const g = cave.ground;
+    assert.ok(g.ceilingAt(0, 0) - g.heightAt(0, 0) > 3, '入口に頭上の空間がある');
+    assert.ok(g.heightAt(cave.chamber.x, cave.chamber.z) < g.heightAt(cave.chamber.x + 40, cave.chamber.z + 40) - 5, '壁の外は高い（通れない）');
+    assert.equal(cave.foes.length, 1);
+    let down = false;
+    for (let i = 0; i < 40 && !down; i++) down = cave.foes[0].hit(10);
+    assert.ok(down && !cave.foes[0].alive);
+    assert.ok(cave.targets.length > 0, '水晶がある');
+    assert.equal(buildCave('cave-test', true, 'low').foes.length, 0, '踏破した洞窟にぬしはいない');
+  });
+
+  await test('料理と防具：材料から作れて、防具は守りの値を持つ', () => {
+    const kit = new Kit();
+    kit.add('mta_hide', 2); kit.add('mta_plant_fiber', 1);
+    assert.ok(kit.craft(RECIPES.find((r) => r.id === 'armor_hide')));
+    assert.equal(kit.armorDefense(), ARMORS.armor_hide.defense);
+    assert.ok(DISHES.find((d) => d.id === 'mta_stew').pot, '煮込みには鍋が要る');
+  });
+
+  await test('記録：テラリウムの出来事が年代記になる', () => {
+    const seed = 32, settings = preset(0, seed), sim = ecosystem(seed, terrain(seed, settings), settings);
+    const ch = new Chronicle(); ch.update(sim.state, settings);
+    sim.state.history.log.push({ t: sim.state.elapsed + 1, type: 'tools', id: 0, generation: 1, species: sim.state.species[0].id });
+    ch.update(sim.state, settings);
+    assert.ok(ch.list.some((e) => e.text.includes('道具')));
+  });
+
   await test('主人公が近づくと草食の生き物が逃げる（生態系のコードは変えずに）', () => {
     const seed = 99, settings = preset(0, seed);
     const land = terrain(seed, settings);

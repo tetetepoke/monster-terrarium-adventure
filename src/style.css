@@ -159,3 +159,12 @@ body.adventure #census{left:max(14px,env(safe-area-inset-left));right:auto;top:c
 #foe.boss b{background:linear-gradient(90deg,#ff5f4a calc(var(--f)*100%),#10201899 calc(var(--f)*100%));height:9px}
 #hurt{position:fixed;inset:0;pointer-events:none;z-index:3;opacity:0;box-shadow:inset 0 0 90px 30px #ff2a2aaa}
 .thumb.big{font-size:30px}
+#setup .check{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center;margin:8px 0 0;font-size:12px}#setup .check input{width:auto}#setup .check small{grid-column:2;font-size:10.5px}
+#human-button{background:#f2d79b;color:#2a1d0c}
+#talk{position:fixed;inset:auto 0 0 0;z-index:8;display:grid;justify-items:center;padding:0 10px max(10px,env(safe-area-inset-bottom))}
+.talk-panel{width:min(760px,100%);max-height:62dvh;overflow:auto;padding:12px 14px;border-radius:16px;border:1px solid #f2d79b66;background:#1d1a12f2;color:#f6efe0}
+.talk-panel header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.talk-panel header b{font-size:17px}.talk-panel header span{margin-right:auto;font-size:11px;color:#e8d7aa}
+.talk-panel button{width:auto;margin:0;padding:7px 11px;border-radius:9px;font-size:12px;border:1px solid #f2d79b55;background:#3a3020;color:#f6efe0;font-weight:600}
+.talk-panel button:disabled{opacity:.4}.talk-panel .deliver{background:#f2d79b;color:#2a1d0c;margin:4px 0 8px}
+.talk-lines p{margin:6px 0;font-size:13.5px;line-height:1.7;color:#f6efe0}.talk-panel h4{margin:6px 0 4px;font-size:12px;color:#e8d7aa}
+.talk-trades{list-style:none;margin:0;padding:0;display:grid;gap:5px}.talk-trades li{display:flex;align-items:center;gap:8px;justify-content:space-between;font-size:12.5px;padding:5px 8px;border-radius:9px;background:#2a2418}

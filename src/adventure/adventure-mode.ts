@@ -56,7 +56,8 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
   let layer: ReturnType<typeof creaturesLayer> | undefined;
   let climber: Climber | undefined;
   let fight: ReturnType<typeof combat> | undefined;
-  const visual = new HumanVisual();
+  let visual = new HumanVisual();
+  let look: { form: number; hue: number } | undefined;
   const stamina = new Stamina();
   const map = minimap(ui.map);
   const ring = ui.stamina.querySelector<SVGCircleElement>('circle.fill')!;
@@ -103,6 +104,7 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     fight = combat(scene, kit, ground, say, wild);
     wild.setSeed(seed); wild.riding = null;
     remainsShown = '';
+    if (look) visual = new HumanVisual(look.hue, look.form);
     scene.add(visual.root);
     player = new PlayerController(visual, colliders);
     cam = new ThirdPersonCamera(camera, colliders);
@@ -143,6 +145,8 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     if (!player) return undefined;
     const p = player.pos;
     if (wild.riding !== null) return { label: '降りる', run: () => dismount(state) };
+    const person = state.creatures.find((c) => c.health > 0 && (archetype(c.genes.form)?.primate ?? 0) >= 3 && Math.hypot(c.x * S - p.x, c.z * S - p.z) < 3);
+    if (person && api.onTalk) return { label: '話す', run: () => { person.rethink = 4; person.target = { x: person.x, z: person.z }; api.onTalk!(state, person); } };
     const close = state.creatures.filter((c) => c.health > 0 && !c.flying && (archetype(c.genes.form)?.primate ?? 0) < 3 && Math.hypot(c.x * S - p.x, c.z * S - p.z) < 2.6 + bodySize(c.genes))
       .sort((a, b) => Math.hypot(a.x * S - p.x, a.z * S - p.z) - Math.hypot(b.x * S - p.x, b.z * S - p.z));
     for (const c of close) {
@@ -261,7 +265,7 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     visual.update(dt);
     cam.update(dt, player.pos, player.moving, player.facing);
     layer.update(state, player.pos, nowSec, dt, (id) => wild.bosses.has(id) ? 'boss' : wild.tamed(id) ? 'tamed' : (wild.hostile.get(id) ?? 0) > performance.now() ? 'hostile' : undefined, wild.riding ?? undefined);
-    world.update(state, env, nowSec, light, player.pos);
+    world.update(state, env, nowSec, light, player.pos, api.civStage);
     renderer.render(scene, camera);
     // スタミナの輪（主人公の横）。満タンがしばらく続いたら隠す。
     const show = stamina.ratio < 1 || stamina.shownFor < 1.2;
@@ -302,8 +306,19 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
     return { x: player.pos.x, y: player.pos.y, z: player.pos.z, facing: player.facing, yaw: cam.yaw };
   }
 
-  return {
-    build, landAt, frame, resize, setQuality, save,
+  /** 主人公の見た目を、この世界の人類の型に合わせる。 */
+  function setLook(form: number, hue: number) {
+    look = { form, hue };
+    if (!player) return;
+    const next = new HumanVisual(hue, form);
+    player.setVisual(next);
+    visual = next;
+  }
+
+  const api = {
+    onTalk: undefined as undefined | ((state: State, c: import('../mt/ecosystem').Creature) => void),
+    build, landAt, frame, resize, setQuality, save, setLook,
+    civStage: 0,
     get quality() { return quality; },
     get canvas() { return renderer.domElement; },
     /** 主人公の位置（箱庭の単位）。生態系に「主人公がここにいる」と伝えるのに使う。 */
@@ -359,5 +374,6 @@ export function adventureMode(host: HTMLElement, kit: Kit, wild: Wildlife, say: 
       },
     },
   };
+  return api;
 }
 export type AdventureMode = ReturnType<typeof adventureMode>;

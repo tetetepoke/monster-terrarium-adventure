@@ -46,7 +46,7 @@ export function pouch(root: HTMLElement, kit: Kit, wild: Wildlife, getState: () 
       <header><h2>ポーチ</h2><span class="pouch-equip">装備：${esc(wName)}${kit.shieldOn && kit.shield && !kit.bowOn ? '＋盾' : ''}</span><button type="button" data-close>とじる</button></header>
       <nav><button type="button" data-tab="items" aria-pressed="${tab === 'items'}">持ち物</button><button type="button" data-tab="craft" aria-pressed="${tab === 'craft'}">つくる</button><button type="button" data-tab="friends" aria-pressed="${tab === 'friends'}">なかま</button></nav>
       <div class="pouch-body">${tab === 'items' ? itemsView() : tab === 'craft' ? craftView() : friendsView()}</div>
-      <footer>文明の段階：${eraNames[era]}　石・木・骨・牙・角の道具はいつでも作れます。金属の道具は、この世界の人類が金属を扱えるようになると作れるようになります（まだ先）。</footer></div>`;
+      <footer>文明の段階：${eraNames[era]}　石・木・骨・牙・角の道具はいつでも作れます。${era === 'metal' ? '金属の部品（銅・鉄の地金）は、集落との交換で手に入ります。' : '金属の道具は、この世界の人類が金属を扱えるようになると作れます（集落に鉱石を届けると早まります）。'}</footer></div>`;
     root.querySelector<HTMLButtonElement>('[data-close]')!.onclick = hide;
     root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab as typeof tab; render(); }));
     if (tab === 'items') wireItems(); else if (tab === 'craft') wireCraft(); else wireFriends();

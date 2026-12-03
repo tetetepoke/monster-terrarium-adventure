@@ -23,6 +23,7 @@
     <form>
       <label for="biome">世界の環境</label>
       <select id="biome"></select>
+      <label class="check"><input type="checkbox" id="ancestors"> 人類の祖先（原人）がいる島にする<small>すぐにこの世界の人間として冒険できます</small></label>
       <button type="submit">世界を創る</button>
     </form>
     <p class="note">この作品の保存は、MONSTER TERRARIUM や ELEMENT 118 の保存とは別々です。</p>
@@ -36,6 +37,7 @@
     <button id="speed-button" class="btn pill" type="button">早送り ×1</button>
     <button id="guide-button" class="btn pill" type="button">図鑑</button>
     <button id="pouch-button" class="btn pill" type="button" hidden>ポーチ</button>
+    <button id="human-button" class="btn pill" type="button" hidden>この世界の人間として降り立つ</button>
     <button id="quality-button" class="btn pill" type="button">画質 中</button>
   </div>
 
@@ -51,6 +53,7 @@
   </div>
 
   <div id="pouch" hidden></div>
+  <div id="talk" hidden></div>
   <dialog id="species-guide" aria-labelledby="guide-heading">
     <div class="guide-header"><h2 id="guide-heading">この世界の種族図鑑</h2><form method="dialog"><button type="submit">閉じる</button></form></div>
     <p id="guide-summary"></p>

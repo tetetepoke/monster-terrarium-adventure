@@ -174,6 +174,36 @@ try {
     assert.equal(pred.action, 'hunt'); assert.ok(hurt > 0);
   });
 
+  const { Civilization, seedAncestors, STAGES } = await server.ssrLoadModule('/src/adventure/civilization.ts');
+  await test('人類の祖先がいる島：原人の種族が加わり、保存できる形のまま', () => {
+    const seed = 21, settings = preset(0, seed), land = terrain(seed, settings);
+    let sim = ecosystem(seed, land, settings);
+    seedAncestors(sim.state, seed);
+    sim = ecosystem(seed, land, settings, sim.state);
+    const civ = new Civilization();
+    assert.ok(civ.stage(sim.state) >= 2, `人類がいる（${STAGES[civ.stage(sim.state)]}）`);
+    const save = { version: 1, seed, settings, born: 1, saved: 2, state: JSON.parse(JSON.stringify(sim.state)), mode: 'terrarium', civ: civ.s };
+    assert.ok(validSave(save), '保存形式として正しい');
+    for (let i = 0; i < 400; i++) sim.step(.075, 1);
+    assert.ok(sim.state.creatures.length > 0);
+  });
+
+  await test('文明：集落に鉱石を届けると「金属を加工する人類」へ進み、文明は交易で広がる', () => {
+    const seed = 22, settings = preset(0, seed), land = terrain(seed, settings);
+    let sim = ecosystem(seed, land, settings);
+    seedAncestors(sim.state, seed);
+    const civ = new Civilization();
+    const human = sim.state.species.at(-1);
+    human.tools = 1; human.cooking = 2;
+    const member = sim.state.creatures.find((c) => c.species === human.id);
+    sim.state.settlements = [{ id: 1, x: member.x, z: member.z, species: human.id, founded: 0, store: .5 }];
+    assert.equal(civ.stage(sim.state), 5, '集落を作る人類');
+    assert.equal(civ.deliver(sim.state, 2), false); assert.equal(civ.oresNeeded, 1);
+    assert.equal(civ.deliver(sim.state, 1), true); assert.equal(civ.stage(sim.state), 7, '金属');
+    civ.s.trades = 6; civ.update(sim.state);
+    assert.equal(civ.stage(sim.state), 8, '文明');
+  });
+
   await test('主人公が近づくと草食の生き物が逃げる（生態系のコードは変えずに）', () => {
     const seed = 99, settings = preset(0, seed);
     const land = terrain(seed, settings);

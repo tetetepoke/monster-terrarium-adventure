@@ -15,6 +15,8 @@ const materials: Mat[] = [
   { id: 'mta_hide', nameJa: '皮', hardness: 1, toughness: 7, flammability: 3, weak: { cut: 1 }, note: '毛のある生き物から。部品を固く結べる。' },
   { id: 'mta_feather', nameJa: '羽', hardness: 1, toughness: 2, flammability: 6, weak: { cut: 1 }, note: '翼のある生き物から。矢に付けるとまっすぐ飛ぶ。' },
   { id: 'mta_plant', nameJa: '植物の繊維', hardness: 1, toughness: 3, flammability: 6, weak: { cut: 1 }, note: '茂みのつる。部品を結べる（皮ほど丈夫ではない）。' },
+  { id: 'mta_copper', nameJa: '銅', hardness: 6, toughness: 7, flammability: 0, weak: { impact: .7, cut: .3 }, note: '集落の炉で鉱石から取り出した金属。石より丈夫で、刃にも柄の補強にもなる。' },
+  { id: 'mta_iron', nameJa: '鉄', hardness: 8, toughness: 8, flammability: 0, weak: { impact: .6, cut: .2 }, note: '集落の炉で鉱石から取り出した硬い金属。鋭い刃と重い打撃に向く。' },
   { id: 'mta_food', nameJa: '食べ物', hardness: 1, toughness: 1, flammability: 3, weak: { cut: 1 }, note: '' },
   { id: 'mta_copper_ore', nameJa: '銅の鉱石', hardness: 4, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '緑がかった鉱石。金属にするには火と炉が要る。' },
   { id: 'mta_iron_ore', nameJa: '鉄の鉱石', hardness: 6, toughness: 4, flammability: 0, weak: { impact: 1 }, note: '赤茶色の鉱石。金属にするには火と炉が要る。' },
@@ -32,6 +34,8 @@ export const MATERIAL_ITEMS: ItemDef[] = [
   { id: 'mta_hide', nameJa: '皮', mat: 'mta_hide', length: .6, mass: .3, edge: 0, point: 0, blunt: 0, binding: true, color: 0x9a6b45, visual: { proc: 'fiber' } },
   { id: 'mta_plant_fiber', nameJa: '植物の繊維', mat: 'mta_plant', length: .5, mass: .05, edge: 0, point: 0, blunt: 0, binding: true, color: 0x7ea25a, visual: { proc: 'fiber' } },
   { id: 'mta_feather', nameJa: '羽', mat: 'mta_feather', length: .3, mass: .02, edge: 0, point: 0, blunt: 0, color: 0xf0f0e8, visual: { proc: 'blade' } },
+  { id: 'mta_copper_ingot', nameJa: '銅の地金', mat: 'mta_copper', length: .32, mass: .9, edge: .75, point: .7, blunt: .45, color: 0xc97a45, visual: { proc: 'blade' } },
+  { id: 'mta_iron_ingot', nameJa: '鉄の地金', mat: 'mta_iron', length: .34, mass: 1.1, edge: .9, point: .8, blunt: .55, color: 0x9aa2a8, visual: { proc: 'blade' } },
   { id: 'mta_meat', nameJa: '生肉', mat: 'mta_food', length: .2, mass: .5, edge: 0, point: 0, blunt: 0, color: 0xc0504a, visual: { proc: 'heavy' } },
   { id: 'mta_berry', nameJa: '木の実', mat: 'mta_food', length: .05, mass: .05, edge: 0, point: 0, blunt: 0, color: 0xd8402a, visual: { proc: 'heavy' } },
   { id: 'mta_cooked_meat', nameJa: '焼き肉', mat: 'mta_food', length: .2, mass: .4, edge: 0, point: 0, blunt: 0, color: 0x8a4a24, visual: { proc: 'heavy' } },
@@ -68,6 +72,8 @@ export const FOOD: Record<string, number> = { mta_berry: 2, mta_cooked_meat: 8, 
 // なってから（テラリウムの文明はまだ金属に届いていないため、今は作れない）。
 export type Era = 'stone' | 'fire' | 'metal';
 export const eraNames: Record<Era, string> = { stone: '石器', fire: '火を使う', metal: '金属' };
+/** 金属の部品（文明が金属の段階に入ると、集落との交易で手に入る）。 */
+export const METAL_ITEMS = ['mta_copper_ingot', 'mta_iron_ingot'];
 
 // ── 弓・矢・盾（ELEMENT 118 の製作にない道具。ここで定義する） ──
 export type Recipe = { id: 'bow' | 'arrows' | 'shield'; name: string; makes: number; needs: { any: string[]; n: number; label: string }[]; optional?: { any: string[]; label: string } };

@@ -367,6 +367,53 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
   const fireMesh = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1, 1, 6)), fireMat, 8);
   for (const m of [nestMesh, wallMesh, roofMesh]) { m.castShadow = m.receiveShadow = true; }
   scene.add(nestMesh, wallMesh, roofMesh, fireMesh);
+  // 金属の段階：集落の炉。文明の段階：石の塔と、集落どうしを結ぶ道。
+  const forgeMesh = new THREE.InstancedMesh(keep(new THREE.BoxGeometry(1.6, 1.2, 1.6)), keep(new THREE.MeshStandardMaterial({ color: 0x6d5f55, roughness: 1, flatShading: true })), 8);
+  const emberMesh = new THREE.InstancedMesh(keep(new THREE.BoxGeometry(.7, .25, .7)), keep(new THREE.MeshBasicMaterial({ color: 0xff7a2a })), 8);
+  const towerMesh = new THREE.InstancedMesh(keep(new THREE.CylinderGeometry(1.1, 1.5, 7, 8)), keep(new THREE.MeshStandardMaterial({ color: 0xb8b2a4, roughness: 1, flatShading: true })), 8);
+  const towerRoof = new THREE.InstancedMesh(keep(new THREE.ConeGeometry(1.7, 2.2, 8)), keep(new THREE.MeshStandardMaterial({ color: 0x7a4a34, roughness: 1, flatShading: true })), 8);
+  const roadMesh = new THREE.InstancedMesh(keep(new THREE.BoxGeometry(1.6, .12, 1.1)), keep(new THREE.MeshStandardMaterial({ color: 0xa8a090, roughness: 1, flatShading: true })), 600);
+  for (const m of [forgeMesh, towerMesh, towerRoof]) { m.castShadow = m.receiveShadow = true; m.count = 0; }
+  emberMesh.count = 0; roadMesh.count = 0; roadMesh.receiveShadow = true;
+  scene.add(forgeMesh, emberMesh, towerMesh, towerRoof, roadMesh);
+  let civShown = -1, townsShown = '';
+  function drawCivilization(state: State, stage: number) {
+    const towns = (state.settlements ?? []).filter((t) => t.abandoned === undefined);
+    const key = towns.map((t) => `${t.id}`).join(',');
+    if (stage === civShown && key === townsShown) return;
+    civShown = stage; townsShown = key;
+    let f = 0, r = 0;
+    for (const t of towns.slice(0, 8)) {
+      const x = t.x * S + 4, z = t.z * S + 3, y = ground.heightAt(x, z);
+      if (stage >= 7) {
+        dummy.rotation.set(0, t.id, 0); dummy.scale.setScalar(1);
+        dummy.position.set(x, y + .6, z); dummy.updateMatrix(); forgeMesh.setMatrixAt(f, dummy.matrix);
+        dummy.position.set(x, y + 1.25, z); dummy.updateMatrix(); emberMesh.setMatrixAt(f, dummy.matrix);
+        if (stage >= 8) {
+          const tx = t.x * S - 5, tz = t.z * S - 4, ty = ground.heightAt(tx, tz);
+          dummy.position.set(tx, ty + 3.5, tz); dummy.updateMatrix(); towerMesh.setMatrixAt(f, dummy.matrix);
+          dummy.position.set(tx, ty + 8.1, tz); dummy.updateMatrix(); towerRoof.setMatrixAt(f, dummy.matrix);
+          colliders.add({ id: `tower${t.id}-${stage}`, kind: 'cyl', x: tx, z: tz, r: 1.5, bottom: ty - 1, top: ty + 9, tags: ['house'] });
+        }
+        f++;
+      }
+    }
+    // 道：集落どうしを石畳で結ぶ（文明の段階）。
+    if (stage >= 8) for (let i = 0; i < towns.length; i++) for (let j = i + 1; j < towns.length; j++) {
+      const a = towns[i], b = towns[j], ax = a.x * S, az = a.z * S, bx = b.x * S, bz = b.z * S;
+      const len = Math.hypot(bx - ax, bz - az), n = Math.floor(len / 1.8);
+      for (let k = 1; k < n && r < roadMesh.instanceMatrix.count; k++) {
+        const x = ax + (bx - ax) * k / n, z = az + (bz - az) * k / n;
+        if (ground.waterAt(x, z) !== null) continue;
+        dummy.position.set(x, ground.heightAt(x, z) + .03, z); dummy.rotation.set(0, Math.atan2(bx - ax, bz - az) + (k % 2) * .2, 0); dummy.scale.setScalar(1); dummy.updateMatrix();
+        roadMesh.setMatrixAt(r++, dummy.matrix);
+      }
+    }
+    forgeMesh.count = emberMesh.count = f; towerMesh.count = towerRoof.count = stage >= 8 ? f : 0; roadMesh.count = r;
+    for (const m of [forgeMesh, emberMesh, towerMesh, towerRoof, roadMesh]) m.instanceMatrix.needsUpdate = true;
+    colliders.markMoved();
+  }
+
   const homeColliders = new Map<number, Collider>();
   function drawHomes(state: State) {
     let ni = 0, hi = 0;
@@ -432,7 +479,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
     /** 叩いて素材を取れるもの（木・岩・鉱石）。 */
     targets() { return [...treeTargets, ...rockTargets, ...oreTargets]; },
     drawRemains,
-    update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3) {
+    update(state: State, env: Environment | undefined, nowSec: number, light: number, focus: THREE.Vector3, civStage = 0) {
       time.value = nowSec;
       updateSky(light, env, focus);
       if (nowSec - lastSlow > 1.5) {
@@ -440,6 +487,7 @@ export function adventureWorld(scene: THREE.Scene, land: Terrain, settings: Sett
         drawTrees(state, env);
         drawFood(state);
         drawHomes(state);
+        drawCivilization(state, civStage);
       }
     },
     /** 生態系が作り直されたとき（世界の読み込み直後）に、すぐ描き直す。 */

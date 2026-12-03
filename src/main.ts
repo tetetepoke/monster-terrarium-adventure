@@ -16,6 +16,9 @@ import { Kit, worldEra } from './adventure/kit';
 import { RemainsTracker } from './adventure/remains';
 import { pouch } from './adventure/pouch';
 import { Wildlife } from './adventure/wildlife';
+import { Civilization, STAGES, STAGE_NOTE, seedAncestors, isHumanCreature, homeOf } from './adventure/civilization';
+import { talk } from './adventure/talk';
+import { archetype } from './mt/bestiary';
 import { loadSave, writeSave, type AdventureSave, type Mode } from './save';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -47,15 +50,38 @@ const remains = new RemainsTracker();
 const wild = new Wildlife();
 const adventure = adventureMode(adventureHost, kit, wild, (t) => notice(t, 3200), { stickBase: $('stickBase'), stickKnob: $('stickKnob'), jump: $('jump-button'), attack: $('attack-button'), action: $('action-button'), map: $('minimap'), stamina: $('stamina'), hearts: $('hearts'), foe: $('foe'), hurt: $('hurt') });
 const bag = pouch($('pouch'), kit, wild, () => sim?.state, (t) => notice(t, 3200));
+const civ = new Civilization();
+civ.onAdvance = (stage) => notice(`この世界の人類は「${STAGES[stage]}」になった（${stage}段階目）`, 7000);
+const chat = talk($('talk'), kit, civ, () => world?.seed ?? 0, (t) => notice(t, 3600));
+adventure.onTalk = (state, c) => chat.show(state, c);
+const humanButton = $<HTMLButtonElement>('human-button');
+humanButton.addEventListener('click', () => becomeHuman());
+/** この世界の人類の一人として降り立つ。 */
+function becomeHuman() {
+  if (!sim || !world) return;
+  const people = sim.state.creatures.filter(isHumanCreature);
+  if (!people.length) return;
+  // いちばん進んだ人類の種族の、集落の近くにいる人を選ぶ。
+  people.sort((a, b) => (archetype(b.genes.form)?.primate ?? 0) - (archetype(a.genes.form)?.primate ?? 0) || (homeOf(sim!.state, b) ? 1 : 0) - (homeOf(sim!.state, a) ? 1 : 0));
+  const one = people[0];
+  civ.s.origin = { species: one.species, form: one.genes.form ?? 0, hue: one.genes.hue };
+  adventure.setLook(civ.s.origin.form, civ.s.origin.hue);
+  const town = homeOf(sim.state, one);
+  if (mode === 'terrarium') switchMode(town ? { x: town.x + .7, z: town.z + .5 } : { x: one.x + .5, z: one.z + .5 });
+  const kind = archetype(one.genes.form)?.name ?? '人';
+  setTimeout(() => notice(`あなたは${sim!.state.species.find((s) => s.id === one.species)?.name ?? ''}（${kind}）の一人として、この世界に生まれた`, 6500), 600);
+  humanButton.hidden = true;
+  void persist();
+}
 const pouchButton = $<HTMLButtonElement>('pouch-button');
 pouchButton.addEventListener('click', () => togglePouch());
-function togglePouch() { if (!sim || mode !== 'adventure') return; if (bag.open) bag.hide(); else bag.show(worldEra(sim.state)); }
+function togglePouch() { if (!sim || mode !== 'adventure') return; if (bag.open) bag.hide(); else bag.show(civ.era(sim.state)); }
 const qualityButton = $<HTMLButtonElement>('quality-button');
 const qualityNames = { low: '低', mid: '中', high: '高' } as const;
 
 function snapshot(): AdventureSave | undefined {
   if (!world || !sim) return undefined;
-  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list, wild: wild.save() };
+  return { ...world, saved: Date.now(), state: sim.state, player: adventure.save() ?? world.player, mode, options: { ...world.options, quality: adventure.quality }, kit: kit.save(), remains: remains.list, wild: wild.save(), civ: civ.s };
 }
 let saving = false;
 async function persist() {
@@ -72,6 +98,8 @@ function assemble(save: AdventureSave) {
   world = save;
   kit.load(save.kit);
   wild.load(save.wild);
+  civ.load(save.civ);
+  if (civ.s.origin) adventure.setLook(civ.s.origin.form, civ.s.origin.hue);
   remains.load(save.remains); remains.reset();
   landedBefore = Boolean(save.player);
   builtFrontier = save.state.frontier ?? 0; builtMarks = save.state.landMarks;
@@ -101,7 +129,7 @@ function showMode(next: Mode) {
   terrariumHost.hidden = adv; adventureHost.hidden = !adv;
   controls.hidden = !adv;
   speedButton.hidden = adv; guideButton.hidden = adv; pouchButton.hidden = !adv;
-  if (!adv) bag.hide();
+  if (!adv) { bag.hide(); chat.hide(); }
   modeButton.textContent = adv ? '空へ戻る' : '地上へ降りる';
   window.dispatchEvent(new Event('resize'));
   adventure.resize();
@@ -119,7 +147,7 @@ function showHint() {
 let hintTimer = 0;
 
 /** モードの切り替え：画面を一瞬暗くして入れ替える。世界はそのまま動き続ける。 */
-function switchMode() {
+function switchMode(landing?: { x: number; z: number }) {
   if (!sim || switching || catching) return;
   switching = true;
   fade.classList.add('on');
@@ -128,8 +156,9 @@ function switchMode() {
       // 追いかけている動物がいれば、その近くに降り立つ。
       const id = terrarium.following;
       const target = id !== undefined ? sim!.state.creatures.find((c) => c.id === id) : undefined;
-      if (target) adventure.landAt(target.x + .5, target.z + .5);
-      else if (!landedBefore) {
+      if (landing) adventure.landAt(landing.x, landing.z);
+      else if (target) adventure.landAt(target.x + .5, target.z + .5);
+      else if (!landedBefore && !landing) {
         // 初めて降りるときは、生き物の群れが見える場所へ。
         const herd = sim!.state.creatures.filter((c) => c.genes.diet !== 'meat' && !c.genes.fins && !c.flying);
         const pick = herd[Math.floor(Math.random() * herd.length)];
@@ -145,7 +174,7 @@ function switchMode() {
     void persist();
   }, 360);
 }
-modeButton.addEventListener('click', switchMode);
+modeButton.addEventListener('click', () => switchMode());
 speedButton.addEventListener('click', () => { speed = speed === 1 ? 4 : speed === 4 ? 16 : 1; speedButton.textContent = `早送り ×${speed}`; });
 qualityButton.addEventListener('click', () => {
   const next = adventure.quality === 'low' ? 'mid' : adventure.quality === 'mid' ? 'high' : 'low';
@@ -200,7 +229,8 @@ async function start() {
   setup.querySelector('form')!.addEventListener('submit', async (e) => {
     e.preventDefault();
     const land = terrarium.build(seed, settings);
-    const first = ecosystem(seed, land, settings);
+    let first = ecosystem(seed, land, settings);
+    if ($<HTMLInputElement>('ancestors').checked) { seedAncestors(first.state, seed); first = ecosystem(seed, land, settings, first.state); }
     const now = Date.now();
     const fresh: AdventureSave = { version: 1, seed, settings: { ...settings }, born: now, saved: now, state: first.state, mode: 'terrarium' };
     try { await writeSave(fresh); } catch { notice('世界を保存できませんでした。'); return; }
@@ -218,7 +248,7 @@ function frame(now: number) {
   if (document.hidden) { endFrame(); return; }
   if (now - hudAt > 700) { hudAt = now; updateHud(); }
   if (!sim || !world) { terrarium.draw(now, .94); endFrame(); return; }
-  if (input.codex) { bag.hide(); switchMode(); }
+  if (input.codex) { bag.hide(); chat.hide(); switchMode(); }
   if (input.menu) togglePouch();
   if (catching) {
     // 閉じていた間の時間を早送りする（テラリウムと同じ、1フレームあたり約25ミリ秒ぶん）。
@@ -244,8 +274,12 @@ function frame(now: number) {
     if (budget <= 0) accumulator = 0;
   }
   regrow();
-  if (now - remainsAt > 1000) { remainsAt = now; remains.update(sim.state); }
-  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open);
+  if (now - remainsAt > 1000) {
+    remainsAt = now; remains.update(sim.state); civ.update(sim.state);
+    adventure.civStage = civ.stage(sim.state);
+    humanButton.hidden = mode !== 'terrarium' || !!civ.s.origin || adventure.civStage < 2;
+  }
+  if (mode === 'adventure') adventure.frame(dt, sim.state, env, daylight, now / 1000, remains.list, bag.open || chat.open);
   else terrarium.draw(now, daylight);
   endFrame();
 }
@@ -271,7 +305,7 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.t
 // テスト用の窓口（?test のときだけ）。
 if (location.search.includes('test')) {
   (window as unknown as { __mta: unknown }).__mta = {
-    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, get state() { return sim?.state; },
+    get mode() { return mode; }, switchMode, adventure, kit, remains, bag, wild, civ, chat, becomeHuman, get state() { return sim?.state; },
     async save() { await persist(); },
   };
 }

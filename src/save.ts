@@ -8,6 +8,7 @@ import type { PlayerSave } from './adventure/adventure-mode';
 import { validKit, type KitSave } from './adventure/kit';
 import type { Remains } from './adventure/remains';
 import type { WildSave } from './adventure/wildlife';
+import type { CivSave } from './adventure/civilization';
 
 export const PREFIX = 'mtAdventure.';
 export const SAVE_VERSION = 1;
@@ -26,6 +27,8 @@ export type AdventureSave = {
   remains?: Remains[];
   /** 生き物との関係（仲間）と主人公の体力（Phase 4）。 */
   wild?: WildSave;
+  /** 文明（金属・文明の段階、届けた鉱石、この世界の人間としての生まれ）（Phase 5）。 */
+  civ?: CivSave;
 };
 
 const asWorld = (s: AdventureSave) => ({ version: 4 as const, seed: s.seed, settings: s.settings, born: s.born, saved: s.saved, state: s.state });
